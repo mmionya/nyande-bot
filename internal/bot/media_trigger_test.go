@@ -66,7 +66,7 @@ func TestGroupLLMRequiresTriggerOnlyForDownloadedMediaReply(t *testing.T) {
 		{
 			name: "mentioned bot while replying to another user",
 			message: telegram.Message{
-				Chat: telegram.Chat{ID: chatID, Type: "group"}, Text: "@nyande_bot закидай помидорами", ReplyToMessage: otherMessage,
+				Chat: telegram.Chat{ID: chatID, Type: "group"}, Text: "@nyande_bot что думаешь?", ReplyToMessage: otherMessage,
 				Entities: []telegram.MessageEntity{{Type: "mention", Offset: 0, Length: 11}},
 			},
 			want: true,

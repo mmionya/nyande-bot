@@ -332,11 +332,14 @@ func (b *Bot) handleLLMRequest(ctx context.Context, message *telegram.Message, a
 	if message.From != nil {
 		userName = message.From.FirstName
 	}
-	tools := []llm.Tool{b.tomatoTool(message), b.downloadMediaTool(message), b.translationTool(message), b.createFileTool(message), b.gifTool(message, attachments, err), b.videoTool(message, attachments, err), b.reactionTool(message)}
+	tools := []llm.Tool{b.downloadMediaTool(message), b.translationTool(message), b.createFileTool(message), b.gifTool(message, attachments, err), b.videoTool(message, attachments, err), b.reactionTool(message)}
 	tools = append(tools, b.llm.MediaSearchTools()...)
 	tools = append(tools, b.memoryTools(message)...)
 	tools = append(tools, b.chatlogTools(message)...)
 	tools = append(tools, b.reminderTools(message)...)
+	if agent == nil {
+		tools = append(tools, b.stickerTools(ctx, message)...)
+	}
 	var memories []llm.Memory
 	if agent == nil {
 		memories = b.recallMemories(ctx, message, text)

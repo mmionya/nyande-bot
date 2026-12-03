@@ -9,6 +9,8 @@ import (
 
 	"github.com/mmionya/nyande-bot/internal/quotes"
 	"github.com/mmionya/nyande-bot/internal/telegram"
+	"golang.org/x/image/font"
+	"golang.org/x/image/font/opentype"
 )
 
 func TestQuotePreservesOriginalAuthor(t *testing.T) {
@@ -98,5 +100,22 @@ func TestQuoteCardUsesAvatarAsFullBackground(t *testing.T) {
 	}
 	if white == 0 || black == 0 {
 		t.Fatal("quote needs white lettering with a black outline")
+	}
+}
+
+func TestWrapTelegramTextSupportsCyrillic(t *testing.T) {
+	face, err := opentype.NewFace(quoteFont, &opentype.FaceOptions{Size: 18, DPI: 72, Hinting: font.HintingFull})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer face.Close()
+	lines := wrapTelegramText("Очень длинное сообщение на русском языке для карточки цитаты", face, 180, 3)
+	if len(lines) != 3 {
+		t.Fatalf("unexpected lines: %#v", lines)
+	}
+	for _, line := range lines {
+		if line == "" {
+			t.Fatal("empty wrapped line")
+		}
 	}
 }

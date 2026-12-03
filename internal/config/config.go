@@ -59,6 +59,8 @@ type Config struct {
 	LLMVision            bool
 	LLMVideoFrames       int
 	StickerPythonPath    string
+	LLMStickerPacks      []string
+	StickerPacksFile     string
 	WhisperEnabled       bool
 	WhisperPath          string
 	WhisperModel         string
@@ -123,6 +125,8 @@ func Load() (Config, error) {
 		LLMVision:           envBool("LLM_VISION_ENABLED", true),
 		LLMVideoFrames:      envInt("LLM_VIDEO_FRAME_COUNT", 3, 1, 6),
 		StickerPythonPath:   envString("STICKER_PYTHON_PATH", "python3"),
+		LLMStickerPacks:     envRawList("LLM_STICKER_PACKS"),
+		StickerPacksFile:    envString("STICKER_PACKS_FILE", ".nyande-sticker-packs.json"),
 		WhisperEnabled:      envBool("WHISPER_ENABLED", false),
 		WhisperPath:         envString("WHISPER_PATH", "whisper"),
 		WhisperModel:        envString("WHISPER_MODEL_SIZE", "base"),
@@ -248,6 +252,30 @@ func envList(name string, fallback []string) []string {
 	}
 	if len(values) == 0 {
 		return append([]string(nil), fallback...)
+	}
+	return values
+}
+
+func envRawList(name string) []string {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	values := make([]string, 0)
+	for _, value := range strings.FieldsFunc(raw, func(character rune) bool {
+		return character == ',' || character == ';' || character == '\n' || character == '\r'
+	}) {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		key := strings.ToLower(value)
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		values = append(values, value)
 	}
 	return values
 }

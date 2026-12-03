@@ -167,13 +167,22 @@ type Voice struct {
 type Sticker struct {
 	FileID       string     `json:"file_id"`
 	FileUniqueID string     `json:"file_unique_id,omitempty"`
+	Type         string     `json:"type,omitempty"`
 	Width        int        `json:"width"`
 	Height       int        `json:"height"`
 	IsAnimated   bool       `json:"is_animated"`
 	IsVideo      bool       `json:"is_video"`
 	Thumbnail    *PhotoSize `json:"thumbnail,omitempty"`
 	Emoji        string     `json:"emoji,omitempty"`
+	SetName      string     `json:"set_name,omitempty"`
 	FileSize     int64      `json:"file_size,omitempty"`
+}
+
+type StickerSet struct {
+	Name        string    `json:"name"`
+	Title       string    `json:"title"`
+	StickerType string    `json:"sticker_type,omitempty"`
+	Stickers    []Sticker `json:"stickers"`
 }
 
 type VideoNote struct {

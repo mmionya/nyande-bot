@@ -431,8 +431,7 @@ func (c *Client) SendVoice(ctx context.Context, chatID int64, data []byte, capti
 }
 
 // SendAnimation sends an animation by URL through Telegram's native
-// sendAnimation method. The tomato tool now uploads a generated GIF instead,
-// but this method remains available for callers and older tests.
+// sendAnimation method.
 func (c *Client) SendAnimation(ctx context.Context, chatID int64, animationURL string, replyTo int) (Message, error) {
 	payload := map[string]any{"chat_id": chatID, "animation": animationURL}
 	if replyTo != 0 {
@@ -440,6 +439,22 @@ func (c *Client) SendAnimation(ctx context.Context, chatID int64, animationURL s
 	}
 	var result Message
 	err := c.call(ctx, "sendAnimation", payload, &result)
+	return result, err
+}
+
+func (c *Client) GetStickerSet(ctx context.Context, name string) (StickerSet, error) {
+	var result StickerSet
+	err := c.call(ctx, "getStickerSet", map[string]any{"name": name}, &result)
+	return result, err
+}
+
+func (c *Client) SendSticker(ctx context.Context, chatID int64, fileID string, replyTo int) (Message, error) {
+	payload := map[string]any{"chat_id": chatID, "sticker": fileID}
+	if replyTo != 0 {
+		payload["reply_parameters"] = map[string]any{"message_id": replyTo, "allow_sending_without_reply": true}
+	}
+	var result Message
+	err := c.call(ctx, "sendSticker", payload, &result)
 	return result, err
 }
 

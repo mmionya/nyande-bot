@@ -43,6 +43,8 @@ type Bot struct {
 	allowlist    *allowlist
 	linkConfig   *linkDeletionSettings
 	llmConfig    *llmChatSettings
+	stickerPacks *stickerPackStore
+	stickerCache stickerSetCache
 	identity     telegram.User
 	media        *mediaCache
 	chatlog      *chatlog.Store
@@ -100,6 +102,14 @@ func New(cfg config.Config) (*Bot, error) {
 	if err != nil {
 		return nil, fmt.Errorf(resources.Get("llm.control.load_failed"), err)
 	}
+	stickerPacksPath := cfg.StickerPacksFile
+	if stickerPacksPath == "" {
+		stickerPacksPath = ".nyande-sticker-packs.json"
+	}
+	stickerPacks, err := loadStickerPackStore(stickerPacksPath)
+	if err != nil {
+		return nil, fmt.Errorf(resources.Get("telegram.stickers.load_failed"), err)
+	}
 	var memories *memory.Store
 	if cfg.LLMMemoryEnabled {
 		memories, err = memory.Open(cfg.LLMMemoryFile, cfg.LLMMemoryMax)
@@ -145,8 +155,9 @@ func New(cfg config.Config) (*Bot, error) {
 		tttGames:   make(map[int64]*ticTacToeGame), tttPending: make(map[int64]gameChallenge),
 		checkers: make(map[int64]*checkersGame), checkersPending: make(map[int64]gameChallenge),
 		wordleGames: make(map[wordleKey]*wordleGame),
-		quotes:      quoteStore,
-		llmConfig:   llmConfig,
+		quotes:       quoteStore,
+		llmConfig:    llmConfig,
+		stickerPacks: stickerPacks,
 	}, nil
 }
 
@@ -259,6 +270,7 @@ func (b *Bot) Run(ctx context.Context) error {
 		{"command": "gif", "description": resources.Get("telegram.command.gif")},
 		{"command": "video", "description": resources.Get("telegram.command.video")},
 		{"command": "mediainfo", "description": resources.Get("telegram.command.mediainfo")},
+		{"command": "stickers", "description": resources.Get("telegram.command.stickers")},
 	}
 	if err := b.telegram.SetCommands(ctx, commands); err != nil {
 		log.Printf(resources.Get("telegram.log.commands_failed"), err)
@@ -552,6 +564,8 @@ func (b *Bot) handleMessage(ctx context.Context, message *telegram.Message) (err
 			return b.videoCommand(ctx, message)
 		case "mediainfo":
 			return b.mediainfoCommand(ctx, message)
+		case "stickers":
+			return b.stickersCommand(ctx, message, arguments)
 		default:
 			log.Printf(resources.Get("telegram.log.command_unknown"), message.Chat.ID, message.MessageID, command)
 			return nil

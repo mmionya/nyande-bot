@@ -264,14 +264,14 @@ func TestApplicationToolIsAdvertisedAndExecuted(t *testing.T) {
 			found := false
 			for _, raw := range payload.Tools {
 				function, _ := raw["function"].(map[string]any)
-				if function["name"] == "throw_tomatoes" {
+				if function["name"] == "custom_action" {
 					found = true
 				}
 			}
 			if !found {
 				t.Errorf("custom tool was not advertised: %#v", payload.Tools)
 			}
-			_, _ = fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"","tool_calls":[{"id":"tomato-1","type":"function","function":{"name":"throw_tomatoes","arguments":"{}"}}]}}]}`)
+			_, _ = fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"","tool_calls":[{"id":"call-1","type":"function","function":{"name":"custom_action","arguments":"{}"}}]}}]}`)
 			return
 		}
 		_, _ = fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"Готово"}}]}`)
@@ -284,12 +284,12 @@ func TestApplicationToolIsAdvertisedAndExecuted(t *testing.T) {
 		LLMTimeout: time.Second, LLMMaxTokens: 100,
 	})
 	answer, err := client.Ask(context.Background(), Request{
-		ChatID: 1, Text: "Закидай помидорами",
+		ChatID: 1, Text: "Выполни действие",
 		Tools: []Tool{{
-			Name: "throw_tomatoes", Description: "Send tomatoes.",
+			Name: "custom_action", Description: "Run a custom action.",
 			Execute: func(context.Context, map[string]string) (string, error) {
 				executed++
-				return "GIF sent", nil
+				return "Done", nil
 			},
 		}},
 	})

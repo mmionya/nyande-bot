@@ -244,3 +244,27 @@ func TestBanConfiguration(t *testing.T) {
 		}
 	}
 }
+
+func TestStickerPacksConfiguration(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("BOT_TOKEN", "test")
+	t.Setenv("LLM_ENABLED", "false")
+	t.Setenv("LLM_STICKER_PACKS", " CuteCats , funny_dogs;cutecats\nhttps://t.me/addstickers/AnimePack ")
+	t.Setenv("STICKER_PACKS_FILE", "")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"CuteCats", "funny_dogs", "https://t.me/addstickers/AnimePack"}
+	if !reflect.DeepEqual(cfg.LLMStickerPacks, want) {
+		t.Fatalf("LLMStickerPacks = %#v, want %#v", cfg.LLMStickerPacks, want)
+	}
+	if cfg.StickerPacksFile != ".nyande-sticker-packs.json" {
+		t.Fatalf("StickerPacksFile = %q", cfg.StickerPacksFile)
+	}
+	t.Setenv("STICKER_PACKS_FILE", "/tmp/custom-stickers.json")
+	cfg, err = Load()
+	if err != nil || cfg.StickerPacksFile != "/tmp/custom-stickers.json" {
+		t.Fatalf("custom sticker packs file not loaded: %q %v", cfg.StickerPacksFile, err)
+	}
+}
