@@ -312,3 +312,114 @@ func TestLongTermMemoryPromptUsesUntrustedStructuredData(t *testing.T) {
 		t.Fatalf("empty memory produced a prompt: %q", prompt)
 	}
 }
+
+func TestDecodeArgumentsIgnoresNullValues(t *testing.T) {
+	decoded := decodeArguments(`{"pack":"CuteCats","emoji":null,"target":null,"count":2}`)
+	if _, exists := decoded["emoji"]; exists {
+		t.Fatalf("null emoji should be omitted: %#v", decoded)
+	}
+	if _, exists := decoded["target"]; exists {
+		t.Fatalf("null target should be omitted: %#v", decoded)
+	}
+	if decoded["pack"] != "CuteCats" || decoded["count"] != "2" {
+		t.Fatalf("unexpected decoded args: %#v", decoded)
+	}
+
+	calls := parseTextToolCalls(`<tool_call>{"name":"send_sticker","arguments":{"pack":"CuteCats","emoji":null,"count":3}}</tool_call>`, 1)
+	if len(calls) != 1 {
+		t.Fatalf("expected 1 text tool call, got %#v", calls)
+	}
+	textArgs := decodeArguments(calls[0].Function.Arguments)
+	if _, exists := textArgs["emoji"]; exists || textArgs["pack"] != "CuteCats" || textArgs["count"] != "3" {
+		t.Fatalf("unexpected text tool call args: %#v", textArgs)
+	}
+}
+
+func TestRequestCheckAnswerTriggersOnceWithToolsEnabled(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		var payload struct {
+			Tools    []map[string]any `json:"tools"`
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatal(err)
+		}
+		switch requests {
+		case 1:
+			_, _ = fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"Готово, отправил!"}}]}`)
+		case 2:
+			if len(payload.Tools) == 0 {
+				t.Error("tools must remain enabled during CheckAnswer retry")
+			}
+			last := payload.Messages[len(payload.Messages)-1]
+			if last.Role != "user" || !strings.Contains(last.Content, "Call the tool now") {
+				t.Errorf("missing correction prompt: %#v", last)
+			}
+			_, _ = fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"","tool_calls":[{"id":"call-1","type":"function","function":{"name":"do_thing","arguments":"{}"}}]}}]}`)
+		case 3:
+			_, _ = fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"Теперь точно отправил!"}}]}`)
+		default:
+			t.Fatalf("unexpected extra LLM request #%d", requests)
+		}
+	}))
+	defer server.Close()
+
+	executed := 0
+	checkCalls := 0
+	client := New(config.Config{
+		LLMEnabled: true, LLMBaseURL: server.URL, LLMAPIKey: "test", LLMModel: "test",
+		LLMTimeout: time.Second, LLMMaxTokens: 100,
+	})
+	answer, err := client.Ask(context.Background(), Request{
+		ChatID: 1, Text: "Сделай дело",
+		Tools: []Tool{{
+			Name: "do_thing", Description: "Do a thing.",
+			Execute: func(context.Context, map[string]string) (string, error) {
+				executed++
+				return "OK", nil
+			},
+		}},
+		CheckAnswer: func(draft string) string {
+			checkCalls++
+			if executed == 0 {
+				return "Call the tool now"
+			}
+			return ""
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer != "Теперь точно отправил!" || executed != 1 || checkCalls != 1 || requests != 3 {
+		t.Fatalf("unexpected result: answer=%q executed=%d checkCalls=%d requests=%d", answer, executed, checkCalls, requests)
+	}
+
+	// Verify CheckAnswer triggers at most once even if it keeps returning corrections.
+	requests = 0
+	checkCalls = 0
+	server2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		_, _ = fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"Ничего не вышло"}}]}`)
+	}))
+	defer server2.Close()
+	client2 := New(config.Config{
+		LLMEnabled: true, LLMBaseURL: server2.URL, LLMAPIKey: "test", LLMModel: "test",
+		LLMTimeout: time.Second, LLMMaxTokens: 100,
+	})
+	answer, err = client2.Ask(context.Background(), Request{
+		ChatID: 1, Text: "Тест",
+		Tools: []Tool{{Name: "do_thing", Description: "Do a thing.", Execute: func(context.Context, map[string]string) (string, error) { return "OK", nil }}},
+		CheckAnswer: func(string) string {
+			checkCalls++
+			return "Try again"
+		},
+	})
+	if err != nil || answer != "Ничего не вышло" || checkCalls != 1 || requests != 2 {
+		t.Fatalf("CheckAnswer must trigger at most once: answer=%q checkCalls=%d requests=%d err=%v", answer, checkCalls, requests, err)
+	}
+}

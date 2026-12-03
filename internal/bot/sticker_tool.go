@@ -4,10 +4,12 @@ import (
 	"context"
 	"crypto/rand"
 	"log"
+	"math"
 	"math/big"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -27,24 +29,27 @@ type loadedStickerSet struct {
 	stickers []telegram.Sticker
 }
 
-func (b *Bot) stickerTools(ctx context.Context, message *telegram.Message) []llm.Tool {
+func (b *Bot) stickerTools(ctx context.Context, message *telegram.Message) ([]llm.Tool, func(string) string) {
 	if b == nil || message == nil {
-		return nil
+		return nil, nil
 	}
+	var managePackUsed atomic.Bool
 	var tools []llm.Tool
 	if b.stickerPacks != nil {
-		tools = append(tools, b.manageStickerPacksTool(message))
+		tools = append(tools, b.manageStickerPacksToolWithFlag(message, &managePackUsed))
 	}
-	if sendTool, ok := b.sendStickerTool(ctx, message); ok {
+	var checkAnswer func(string) string
+	if sendTool, check, ok := b.sendStickerTool(ctx, message, &managePackUsed); ok {
 		tools = append(tools, sendTool)
+		checkAnswer = check
 	}
-	return tools
+	return tools, checkAnswer
 }
 
-func (b *Bot) sendStickerTool(ctx context.Context, message *telegram.Message) (llm.Tool, bool) {
+func (b *Bot) sendStickerTool(ctx context.Context, message *telegram.Message, managePackUsed *atomic.Bool) (llm.Tool, func(string) string, bool) {
 	packNames := b.effectiveStickerPacks(message.Chat.ID)
 	if len(packNames) == 0 {
-		return llm.Tool{}, false
+		return llm.Tool{}, nil, false
 	}
 	fetchCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -73,7 +78,7 @@ func (b *Bot) sendStickerTool(ctx context.Context, message *telegram.Message) (l
 		canonicalNames = append(canonicalNames, canonical)
 	}
 	if len(loaded) == 0 {
-		return llm.Tool{}, false
+		return llm.Tool{}, nil, false
 	}
 
 	catalog := formatStickerCatalog(loaded)
@@ -90,7 +95,27 @@ func (b *Bot) sendStickerTool(ctx context.Context, message *telegram.Message) (l
 	sendFailed := false
 	failedOutcome := ""
 
-	return llm.Tool{
+	checkAnswer := func(answer string) string {
+		if managePackUsed != nil && managePackUsed.Load() {
+			return ""
+		}
+		mu.Lock()
+		sent := sentCount
+		failed := sendFailed
+		mu.Unlock()
+		if sent > 0 {
+			return ""
+		}
+		if !shouldRetryUnconfirmedStickerAnswer(message.ContentText(), answer) {
+			return ""
+		}
+		if failed {
+			return resources.Get("tool.send_sticker.retry_after_failure")
+		}
+		return resources.Get("tool.send_sticker.retry_uncalled")
+	}
+
+	tool := llm.Tool{
 		Name: "send_sticker",
 		Description: resources.Format("tool.send_sticker.description", map[string]any{
 			"catalog": catalog,
@@ -123,8 +148,12 @@ func (b *Bot) sendStickerTool(ctx context.Context, message *telegram.Message) (l
 			},
 		},
 		Execute: func(ctx context.Context, args map[string]string) (string, error) {
+			logOutcome := func(status string, sentInCall int, pack string) {
+				log.Printf(resources.Get("telegram.log.send_sticker_outcome"), chatID, status, sentInCall, pack)
+			}
 			for key := range args {
 				if key != "pack" && key != "emoji" && key != "count" && key != "target" {
+					logOutcome("invalid_arg", 0, "")
 					return resources.Get("tool.send_sticker.invalid"), nil
 				}
 			}
@@ -133,12 +162,14 @@ func (b *Bot) sendStickerTool(ctx context.Context, message *telegram.Message) (l
 				target = "current"
 			}
 			if target != "current" && (target != "reply" || replyID <= 0) {
+				logOutcome("invalid_target", 0, "")
 				return resources.Get("tool.send_sticker.invalid"), nil
 			}
 			count := 1
 			if rawCount := strings.TrimSpace(args["count"]); rawCount != "" {
-				parsed, err := strconv.Atoi(rawCount)
-				if err != nil || parsed < 1 || parsed > maxStickersPerRequest {
+				parsed, ok := parseStickerCount(rawCount)
+				if !ok {
+					logOutcome("invalid_count", 0, "")
 					return resources.Get("tool.send_sticker.invalid"), nil
 				}
 				count = parsed
@@ -148,13 +179,9 @@ func (b *Bot) sendStickerTool(ctx context.Context, message *telegram.Message) (l
 
 			var chosenSet *loadedStickerSet
 			if packArg != "" {
-				for index := range loaded {
-					if strings.EqualFold(loaded[index].name, packArg) {
-						chosenSet = &loaded[index]
-						break
-					}
-				}
+				chosenSet = resolveLoadedStickerSet(loaded, packArg)
 				if chosenSet == nil {
+					logOutcome("invalid_pack", 0, packArg)
 					return resources.Format("tool.send_sticker.invalid_pack", map[string]any{
 						"pack":  packArg,
 						"packs": strings.Join(canonicalNames, ", "),
@@ -172,6 +199,7 @@ func (b *Bot) sendStickerTool(ctx context.Context, message *telegram.Message) (l
 						available = append(available, uniqueStickerEmojis(set.stickers, maxCatalogEmojisPerPack)...)
 					}
 				}
+				logOutcome("no_match", 0, packArg)
 				return resources.Format("tool.send_sticker.no_match", map[string]any{
 					"emojis": strings.Join(available, " "),
 				}), nil
@@ -180,10 +208,12 @@ func (b *Bot) sendStickerTool(ctx context.Context, message *telegram.Message) (l
 			mu.Lock()
 			defer mu.Unlock()
 			if sendFailed {
+				logOutcome("already_failed", 0, packArg)
 				return resources.Format("tool.send_sticker.already_attempted", map[string]any{"outcome": failedOutcome}), nil
 			}
 			remaining := maxStickersPerRequest - sentCount
 			if remaining <= 0 {
+				logOutcome("limit_reached", 0, packArg)
 				return resources.Format("tool.send_sticker.limit_reached", map[string]any{"limit": maxStickersPerRequest}), nil
 			}
 			desired := min(count, remaining)
@@ -193,6 +223,10 @@ func (b *Bot) sendStickerTool(ctx context.Context, message *telegram.Message) (l
 				targetID = replyID
 			}
 
+			packLabel := packArg
+			if chosenSet != nil {
+				packLabel = chosenSet.name
+			}
 			sentLabels := make([]string, 0, len(picked))
 			for idx, chosen := range picked {
 				if err := ctx.Err(); err != nil {
@@ -208,6 +242,7 @@ func (b *Bot) sendStickerTool(ctx context.Context, message *telegram.Message) (l
 				if err != nil {
 					sendFailed = true
 					if len(sentLabels) > 0 {
+						logOutcome("partial_failed", len(sentLabels), packLabel)
 						failedOutcome = resources.Format("tool.send_sticker.partial_failed", map[string]any{
 							"sent":   len(sentLabels),
 							"emojis": strings.Join(sentLabels, " "),
@@ -216,6 +251,7 @@ func (b *Bot) sendStickerTool(ctx context.Context, message *telegram.Message) (l
 							"error":  err.Error(),
 						})
 					} else {
+						logOutcome("failed", 0, packLabel)
 						failedOutcome = resources.Format("tool.send_sticker.failed", map[string]any{"error": err.Error()})
 					}
 					return failedOutcome, nil
@@ -229,6 +265,7 @@ func (b *Bot) sendStickerTool(ctx context.Context, message *telegram.Message) (l
 				sentLabels = append(sentLabels, emojiLabel)
 			}
 
+			logOutcome("sent", len(sentLabels), packLabel)
 			if len(sentLabels) == 1 {
 				return resources.Format("tool.send_sticker.sent", map[string]any{
 					"emoji":  sentLabels[0],
@@ -245,10 +282,15 @@ func (b *Bot) sendStickerTool(ctx context.Context, message *telegram.Message) (l
 				"limit":  maxStickersPerRequest,
 			}), nil
 		},
-	}, true
+	}
+	return tool, checkAnswer, true
 }
 
 func (b *Bot) manageStickerPacksTool(message *telegram.Message) llm.Tool {
+	return b.manageStickerPacksToolWithFlag(message, nil)
+}
+
+func (b *Bot) manageStickerPacksToolWithFlag(message *telegram.Message, managePackUsed *atomic.Bool) llm.Tool {
 	chatID := message.Chat.ID
 	return llm.Tool{
 		Name:        "manage_sticker_packs",
@@ -287,6 +329,9 @@ func (b *Bot) manageStickerPacksTool(message *telegram.Message) llm.Tool {
 				if !admin {
 					return resources.Get("telegram.stickers.admin_only"), nil
 				}
+				if managePackUsed != nil {
+					managePackUsed.Store(true)
+				}
 				var text string
 				var persistErr error
 				switch action {
@@ -306,6 +351,95 @@ func (b *Bot) manageStickerPacksTool(message *telegram.Message) llm.Tool {
 			}
 		},
 	}
+}
+
+func shouldRetryUnconfirmedStickerAnswer(userText, answer string) bool {
+	if !claimsGenericDelivery(answer) {
+		return false
+	}
+	if mentionsSticker(answer) {
+		return true
+	}
+	return mentionsSticker(userText) && !mentionsStickerPack(userText)
+}
+
+func mentionsSticker(value string) bool {
+	lower := strings.ToLower(value)
+	return strings.Contains(lower, "стикер") || strings.Contains(lower, "sticker")
+}
+
+func mentionsStickerPack(value string) bool {
+	lower := strings.ToLower(value)
+	for _, needle := range []string{"стикерпак", "стикер пак", "sticker pack", "stickerpack", "addstickers"} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func claimsGenericDelivery(value string) bool {
+	lower := strings.ToLower(strings.TrimSpace(value))
+	if lower == "" {
+		return false
+	}
+	for _, negation := range []string{
+		"не скинул", "не кинул", "не отправил", "не прислал",
+		"не смог", "не получилось", "не удалось", "не вышло", "не могу", "нет стикер",
+		"couldn't send", "failed to send", "didn't send", "not sent", "cannot send", "can't send", "no sticker",
+	} {
+		if strings.Contains(lower, negation) {
+			return false
+		}
+	}
+	if strings.HasPrefix(lower, "вот") {
+		return true
+	}
+	for _, indicator := range []string{
+		"скинул", "кинул", "отправил", "прислал", "выслал", "послал",
+		"держи", "лови", "готово", "улетел", "вот ",
+		"sent", "here you go", "here's", "here are",
+	} {
+		if strings.Contains(lower, indicator) {
+			return true
+		}
+	}
+	return false
+}
+
+func resolveLoadedStickerSet(loaded []loadedStickerSet, packArg string) *loadedStickerSet {
+	for index := range loaded {
+		if strings.EqualFold(loaded[index].name, packArg) {
+			return &loaded[index]
+		}
+	}
+	if parsed := parseStickerPackName(packArg); parsed != "" {
+		for index := range loaded {
+			if strings.EqualFold(loaded[index].name, parsed) {
+				return &loaded[index]
+			}
+		}
+	}
+	if cleanArg := sanitizeStickerTitle(packArg); cleanArg != "" {
+		for index := range loaded {
+			if strings.EqualFold(sanitizeStickerTitle(loaded[index].title), cleanArg) {
+				return &loaded[index]
+			}
+		}
+	}
+	return nil
+}
+
+func parseStickerCount(raw string) (int, bool) {
+	if n, err := strconv.Atoi(raw); err == nil {
+		return n, n >= 1 && n <= maxStickersPerRequest
+	}
+	f, err := strconv.ParseFloat(raw, 64)
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f != math.Trunc(f) {
+		return 0, false
+	}
+	n := int(f)
+	return n, n >= 1 && n <= maxStickersPerRequest
 }
 
 func pickDistinctStickers(candidates []telegram.Sticker, sentFileIDs map[string]struct{}, limit int) []telegram.Sticker {

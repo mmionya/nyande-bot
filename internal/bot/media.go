@@ -337,8 +337,11 @@ func (b *Bot) handleLLMRequest(ctx context.Context, message *telegram.Message, a
 	tools = append(tools, b.memoryTools(message)...)
 	tools = append(tools, b.chatlogTools(message)...)
 	tools = append(tools, b.reminderTools(message)...)
+	var stickerCheck func(string) string
 	if agent == nil {
-		tools = append(tools, b.stickerTools(ctx, message)...)
+		var stickerTools []llm.Tool
+		stickerTools, stickerCheck = b.stickerTools(ctx, message)
+		tools = append(tools, stickerTools...)
 	}
 	var memories []llm.Memory
 	if agent == nil {
@@ -368,7 +371,8 @@ func (b *Bot) handleLLMRequest(ctx context.Context, message *telegram.Message, a
 		ReplyContext:   replyContext(message),
 		StickerContext: stickerContext,
 		Images:         images, Transcripts: transcripts, Memories: memories, Tools: tools,
-		Documents: docs, Agent: agent,
+		CheckAnswer:    stickerCheck,
+		Documents:      docs, Agent: agent,
 	})
 	if err != nil {
 		b.state.LLMErrors.Add(1)

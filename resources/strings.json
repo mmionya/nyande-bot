@@ -837,13 +837,13 @@
   "telegram.stickers.list_chat_section": "В этом чате:",
   "telegram.stickers.list_global_section": "Глобальные:",
   "telegram.log.sticker_set_failed": "[stickers] getStickerSet(%q) failed: %v",
-  "tool.send_sticker.description": "Send one or up to {limit} Telegram stickers from the available sticker packs when it fits the conversation or when the user asks for stickers. Do not spam stickers on every normal reply, and never invent pack names or file IDs. Available sticker packs and their emojis:\n{catalog}",
+  "tool.send_sticker.description": "Send one or up to {limit} Telegram stickers from the available sticker packs when it fits the conversation or when the user asks for stickers. ONLY calling this tool actually delivers stickers in Telegram (plain text or emoji never sends a sticker). NEVER claim stickers were sent unless send_sticker confirmed delivery in THIS turn, even if earlier chat history shows stickers were sent before. Do not spam stickers on every normal reply, and never invent pack names or file IDs. Available sticker packs and their emojis:\n{catalog}",
   "tool.send_sticker.pack_description": "Exact sticker pack name from the available list. Optional if emoji uniquely selects from available packs.",
   "tool.send_sticker.emoji_description": "Emoji matching the desired sticker from the pack's emoji list.",
   "tool.send_sticker.target_description": "current (default): reply to the current user message. reply: reply to the message the user replied to.",
-  "tool.send_sticker.invalid": "Sticker not sent. Provide a valid pack or emoji from the available packs and target=current or reply (when available).",
-  "tool.send_sticker.invalid_pack": "Unknown sticker pack {pack}. Available packs: {packs}.",
-  "tool.send_sticker.no_match": "No sticker matched that emoji. Available emojis: {emojis}",
+  "tool.send_sticker.invalid": "No sticker was sent. Do not claim any sticker was sent. Retry send_sticker with a valid pack, emoji, count (1..5), or target=current/reply, or answer honestly.",
+  "tool.send_sticker.invalid_pack": "No sticker was sent: unknown sticker pack {pack}. Do not claim any sticker was sent. Retry with one of the available packs: {packs}.",
+  "tool.send_sticker.no_match": "No sticker was sent: no sticker matched that emoji. Do not claim any sticker was sent. Retry with one of these emojis or omit emoji: {emojis}",
   "tool.send_sticker.sent": "Sticker ({emoji}) sent to target={target} ({total}/{limit} used in this response). Continue with a brief reply or acknowledge naturally.",
   "tool.send_sticker.failed": "Sticker could not be sent: {error}. Do not claim it was sent or retry during this request.",
   "tool.send_sticker.already_attempted": "Sticker sending was already attempted for this request; no sticker was sent again. Previous outcome: {outcome}",
@@ -856,5 +856,9 @@
   "tool.manage_sticker_packs.action_description": "Operation to perform: list, add, remove, or clear.",
   "tool.manage_sticker_packs.pack_description": "Sticker pack short name or t.me/addstickers/... URL for add/remove. Optional when replying to a sticker.",
   "tool.manage_sticker_packs.invalid": "Invalid sticker pack action or arguments. Use action=list, add, remove, or clear.",
-  "tool.manage_sticker_packs.admin_check_failed": "Could not verify administrator permissions for managing sticker packs."
+  "tool.manage_sticker_packs.admin_check_failed": "Could not verify administrator permissions for managing sticker packs.",
+  "llm.log.answer_recheck": "[llm] answer failed tool check chat=%d step=%d, retrying",
+  "telegram.log.send_sticker_outcome": "[stickers] send_sticker chat=%d status=%s sent=%d pack=%q",
+  "tool.send_sticker.retry_uncalled": "No stickers were actually sent in this turn because send_sticker did not deliver any stickers. Plain text does not send stickers in Telegram. Call send_sticker now to actually send them, or reply honestly without claiming you sent stickers.",
+  "tool.send_sticker.retry_after_failure": "No stickers were sent because send_sticker failed earlier in this turn. Reply honestly that sending stickers failed without claiming they were sent and without calling send_sticker again."
 }

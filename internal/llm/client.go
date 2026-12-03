@@ -44,6 +44,7 @@ type Request struct {
 	Documents      []documents.Document // Request-only attachment context, excluded from history.
 	Memories       []Memory
 	Tools          []Tool
+	CheckAnswer    func(answer string) string
 	Agent          *AgentOptions // Optional isolated, bounded multi-step task.
 }
 
@@ -261,6 +262,7 @@ func (c *Client) Ask(ctx context.Context, request Request) (string, error) {
 	var response completionResponse
 	searchCache := map[string]string{}
 	run := newAgentRun(request.Agent)
+	checkedAnswer := false
 	for step := 0; step < run.maxSteps; step++ {
 		run.progress(step+1, "thinking", "")
 		if err := ctx.Err(); err != nil {
@@ -306,6 +308,17 @@ func (c *Client) Ask(ctx context.Context, request Request) (string, error) {
 				log.Printf(resources.Get("llm.log.empty_answer"),
 					request.ChatID, choice.FinishReason, len(choice.Message.Content))
 				return "", errors.New(resources.Get("llm.error.no_final_answer"))
+			}
+			if !checkedAnswer && request.CheckAnswer != nil && len(tools) > 0 && step < run.maxSteps-1 {
+				if correction := strings.TrimSpace(request.CheckAnswer(answer)); correction != "" {
+					checkedAnswer = true
+					log.Printf(resources.Get("llm.log.answer_recheck"), request.ChatID, step+1)
+					messages = append(messages,
+						chatMessage{Role: "assistant", Content: answer},
+						chatMessage{Role: "user", Content: correction},
+					)
+					continue
+				}
 			}
 			if err := c.saveRequestHistory(ctx, request, userText, answer); err != nil {
 				return "", err
@@ -707,11 +720,17 @@ func decodeArguments(raw any) map[string]string {
 		var decoded map[string]any
 		if json.Unmarshal([]byte(value), &decoded) == nil {
 			for key, item := range decoded {
+				if item == nil {
+					continue
+				}
 				result[key] = fmt.Sprint(item)
 			}
 		}
 	case map[string]any:
 		for key, item := range value {
+			if item == nil {
+				continue
+			}
 			result[key] = fmt.Sprint(item)
 		}
 	}
@@ -744,6 +763,9 @@ func parseTextToolCalls(content string, step int) []toolCall {
 		if err := json.Unmarshal([]byte(match[1]), &parsed); err == nil && parsed.Name != "" {
 			args := map[string]string{}
 			for k, v := range parsed.Arguments {
+				if v == nil {
+					continue
+				}
 				args[k] = fmt.Sprint(v)
 			}
 			data, _ := json.Marshal(args)
@@ -775,6 +797,9 @@ func parseTextToolCalls(content string, step int) []toolCall {
 			var decoded map[string]any
 			if json.Unmarshal([]byte(payload), &decoded) == nil {
 				for k, v := range decoded {
+					if v == nil {
+						continue
+					}
 					arguments[k] = fmt.Sprint(v)
 				}
 			}
