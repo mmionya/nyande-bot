@@ -425,45 +425,15 @@ func (b *Bot) stickersCommand(ctx context.Context, message *telegram.Message, ar
 		if len(fields) > 2 {
 			return say(resources.Get("telegram.stickers.add_usage"))
 		}
-		packName, missingReplyName, hasInput := resolveStickerPackInput(fields[1:], message.ReplyToMessage)
-		if !hasInput {
-			return say(resources.Get("telegram.stickers.add_usage"))
+		rawPack := ""
+		if len(fields) == 2 {
+			rawPack = fields[1]
 		}
-		if missingReplyName {
-			return say(resources.Get("telegram.stickers.no_set_name"))
+		text, persistErr := b.addChatStickerPack(ctx, message.Chat.ID, rawPack, message.ReplyToMessage)
+		if persistErr != nil {
+			return errors.Join(persistErr, say(text))
 		}
-		if packName == "" {
-			return say(resources.Get("telegram.stickers.invalid_name"))
-		}
-		if b.stickerPacks == nil {
-			return say(resources.Get("telegram.stickers.save_failed"))
-		}
-		set, err := b.fetchAndCacheStickerSet(ctx, packName)
-		if err != nil {
-			switch {
-			case errors.Is(err, errUnsupportedStickerSet):
-				return say(resources.Get("telegram.stickers.unsupported_type"))
-			case errors.Is(err, errEmptyStickerSet):
-				return say(resources.Get("telegram.stickers.empty_pack"))
-			default:
-				return say(resources.Format("telegram.stickers.not_found", map[string]any{"name": packName}))
-			}
-		}
-		canonical := parseStickerPackName(set.Name)
-		if canonical == "" {
-			canonical = packName
-		}
-		added, err := b.stickerPacks.Add(message.Chat.ID, canonical)
-		if err != nil {
-			if errors.Is(err, errStickerPackLimit) {
-				return say(resources.Format("telegram.stickers.limit_reached", map[string]any{"limit": maxStickerPacksPerChat}))
-			}
-			return errors.Join(err, say(resources.Get("telegram.stickers.save_failed")))
-		}
-		if !added {
-			return say(resources.Format("telegram.stickers.already_added", map[string]any{"name": canonical}))
-		}
-		return say(resources.Format("telegram.stickers.added", map[string]any{"name": canonical, "count": len(set.Stickers)}))
+		return say(text)
 
 	case "remove", "del", "rm", "delete":
 		admin, err := b.isAdmin(ctx, message)
@@ -476,32 +446,15 @@ func (b *Bot) stickersCommand(ctx context.Context, message *telegram.Message, ar
 		if len(fields) > 2 {
 			return say(resources.Get("telegram.stickers.remove_usage"))
 		}
-		packName, missingReplyName, hasInput := resolveStickerPackInput(fields[1:], message.ReplyToMessage)
-		if !hasInput {
-			return say(resources.Get("telegram.stickers.remove_usage"))
+		rawPack := ""
+		if len(fields) == 2 {
+			rawPack = fields[1]
 		}
-		if missingReplyName {
-			return say(resources.Get("telegram.stickers.no_set_name"))
+		text, persistErr := b.removeChatStickerPack(message.Chat.ID, rawPack, message.ReplyToMessage)
+		if persistErr != nil {
+			return errors.Join(persistErr, say(text))
 		}
-		if packName == "" {
-			return say(resources.Get("telegram.stickers.invalid_name"))
-		}
-		if b.stickerPacks == nil {
-			return say(resources.Get("telegram.stickers.save_failed"))
-		}
-		removed, err := b.stickerPacks.Remove(message.Chat.ID, packName)
-		if err != nil {
-			return errors.Join(err, say(resources.Get("telegram.stickers.save_failed")))
-		}
-		if !removed {
-			for _, global := range b.globalStickerPacks() {
-				if strings.EqualFold(global, packName) {
-					return say(resources.Format("telegram.stickers.global_cannot_remove", map[string]any{"name": global}))
-				}
-			}
-			return say(resources.Format("telegram.stickers.not_in_chat", map[string]any{"name": packName}))
-		}
-		return say(resources.Format("telegram.stickers.removed", map[string]any{"name": packName}))
+		return say(text)
 
 	case "clear":
 		admin, err := b.isAdmin(ctx, message)
@@ -514,26 +467,105 @@ func (b *Bot) stickersCommand(ctx context.Context, message *telegram.Message, ar
 		if len(fields) > 1 {
 			return say(resources.Get("telegram.stickers.usage"))
 		}
-		if b.stickerPacks == nil {
-			return say(resources.Get("telegram.stickers.save_failed"))
+		text, persistErr := b.clearChatStickerPacks(message.Chat.ID)
+		if persistErr != nil {
+			return errors.Join(persistErr, say(text))
 		}
-		count, err := b.stickerPacks.Clear(message.Chat.ID)
-		if err != nil {
-			return errors.Join(err, say(resources.Get("telegram.stickers.save_failed")))
-		}
-		if count == 0 {
-			return say(resources.Get("telegram.stickers.chat_empty"))
-		}
-		return say(resources.Format("telegram.stickers.cleared", map[string]any{"count": count}))
+		return say(text)
 
 	default:
 		return say(resources.Get("telegram.stickers.usage"))
 	}
 }
 
-func resolveStickerPackInput(args []string, reply *telegram.Message) (packName string, missingReplyName bool, hasInput bool) {
-	if len(args) > 0 {
-		return parseStickerPackName(args[0]), false, true
+func (b *Bot) addChatStickerPack(ctx context.Context, chatID int64, rawPack string, reply *telegram.Message) (string, error) {
+	packName, missingReplyName, hasInput := resolveStickerPackArg(rawPack, reply)
+	if !hasInput {
+		return resources.Get("telegram.stickers.add_usage"), nil
+	}
+	if missingReplyName {
+		return resources.Get("telegram.stickers.no_set_name"), nil
+	}
+	if packName == "" {
+		return resources.Get("telegram.stickers.invalid_name"), nil
+	}
+	if b.stickerPacks == nil {
+		return resources.Get("telegram.stickers.save_failed"), nil
+	}
+	set, err := b.fetchAndCacheStickerSet(ctx, packName)
+	if err != nil {
+		switch {
+		case errors.Is(err, errUnsupportedStickerSet):
+			return resources.Get("telegram.stickers.unsupported_type"), nil
+		case errors.Is(err, errEmptyStickerSet):
+			return resources.Get("telegram.stickers.empty_pack"), nil
+		default:
+			return resources.Format("telegram.stickers.not_found", map[string]any{"name": packName}), nil
+		}
+	}
+	canonical := parseStickerPackName(set.Name)
+	if canonical == "" {
+		canonical = packName
+	}
+	added, err := b.stickerPacks.Add(chatID, canonical)
+	if err != nil {
+		if errors.Is(err, errStickerPackLimit) {
+			return resources.Format("telegram.stickers.limit_reached", map[string]any{"limit": maxStickerPacksPerChat}), nil
+		}
+		return resources.Get("telegram.stickers.save_failed"), err
+	}
+	if !added {
+		return resources.Format("telegram.stickers.already_added", map[string]any{"name": canonical}), nil
+	}
+	return resources.Format("telegram.stickers.added", map[string]any{"name": canonical, "count": len(set.Stickers)}), nil
+}
+
+func (b *Bot) removeChatStickerPack(chatID int64, rawPack string, reply *telegram.Message) (string, error) {
+	packName, missingReplyName, hasInput := resolveStickerPackArg(rawPack, reply)
+	if !hasInput {
+		return resources.Get("telegram.stickers.remove_usage"), nil
+	}
+	if missingReplyName {
+		return resources.Get("telegram.stickers.no_set_name"), nil
+	}
+	if packName == "" {
+		return resources.Get("telegram.stickers.invalid_name"), nil
+	}
+	if b.stickerPacks == nil {
+		return resources.Get("telegram.stickers.save_failed"), nil
+	}
+	removed, err := b.stickerPacks.Remove(chatID, packName)
+	if err != nil {
+		return resources.Get("telegram.stickers.save_failed"), err
+	}
+	if !removed {
+		for _, global := range b.globalStickerPacks() {
+			if strings.EqualFold(global, packName) {
+				return resources.Format("telegram.stickers.global_cannot_remove", map[string]any{"name": global}), nil
+			}
+		}
+		return resources.Format("telegram.stickers.not_in_chat", map[string]any{"name": packName}), nil
+	}
+	return resources.Format("telegram.stickers.removed", map[string]any{"name": packName}), nil
+}
+
+func (b *Bot) clearChatStickerPacks(chatID int64) (string, error) {
+	if b.stickerPacks == nil {
+		return resources.Get("telegram.stickers.save_failed"), nil
+	}
+	count, err := b.stickerPacks.Clear(chatID)
+	if err != nil {
+		return resources.Get("telegram.stickers.save_failed"), err
+	}
+	if count == 0 {
+		return resources.Get("telegram.stickers.chat_empty"), nil
+	}
+	return resources.Format("telegram.stickers.cleared", map[string]any{"count": count}), nil
+}
+
+func resolveStickerPackArg(rawPack string, reply *telegram.Message) (packName string, missingReplyName bool, hasInput bool) {
+	if trimmed := strings.TrimSpace(rawPack); trimmed != "" {
+		return parseStickerPackName(trimmed), false, true
 	}
 	if reply != nil && reply.Sticker != nil {
 		if strings.TrimSpace(reply.Sticker.SetName) == "" {
