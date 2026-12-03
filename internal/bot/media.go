@@ -401,7 +401,7 @@ func (b *Bot) shouldHandleGroupLLM(message *telegram.Message) bool {
 	if message.Voice != nil && reply != nil && reply.From != nil && reply.From.ID == b.identity.ID {
 		return true
 	}
-	if b.isQuoteCard(reply) || (reply != nil && b.media != nil && b.media.Has(message.Chat.ID, reply.MessageID)) {
+	if b.isQuoteCard(reply) || b.isBotMediaReply(reply) || (reply != nil && b.media != nil && b.media.Seen(message.Chat.ID, reply.MessageID)) {
 		return triggered
 	}
 	if triggered {
@@ -409,6 +409,17 @@ func (b *Bot) shouldHandleGroupLLM(message *telegram.Message) bool {
 	}
 	addressed := b.isMentioned(message) || (reply != nil && reply.From != nil && reply.From.ID == b.identity.ID)
 	return addressed
+}
+
+func (b *Bot) isBotMediaReply(reply *telegram.Message) bool {
+	if reply == nil || reply.From == nil || b.identity.ID == 0 || reply.From.ID != b.identity.ID {
+		return false
+	}
+	return reply.Video != nil ||
+		reply.Animation != nil ||
+		reply.VideoNote != nil ||
+		reply.Audio != nil ||
+		(len(reply.Photo) > 0 && reply.MediaGroupID != "")
 }
 
 func containsTriggerWord(text string, triggers []string) bool {

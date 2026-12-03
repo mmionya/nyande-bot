@@ -164,3 +164,108 @@ func TestMediaCacheHasDoesNotCopyAttachments(t *testing.T) {
 		t.Fatal("unrelated message was recognized as cached media")
 	}
 }
+
+func TestGroupLLMBotMediaRepliesWithoutMediaCache(t *testing.T) {
+	application := &Bot{
+		cfg:      config.Config{LLMTriggerWords: []string{"мяу"}},
+		identity: telegram.User{ID: 99, Username: "nyande_bot"},
+	}
+	botUser := &telegram.User{ID: 99, IsBot: true}
+	otherUser := &telegram.User{ID: 7}
+
+	tests := []struct {
+		name    string
+		message telegram.Message
+		want    bool
+	}{
+		{
+			name: "video reply without trigger",
+			message: telegram.Message{
+				Chat: telegram.Chat{ID: -100123, Type: "supergroup"}, Text: "че за полный джингл беллс",
+				ReplyToMessage: &telegram.Message{MessageID: 10, From: botUser, Video: &telegram.Video{FileID: "vid"}},
+			},
+			want: false,
+		},
+		{
+			name: "animation reply without trigger",
+			message: telegram.Message{
+				Chat: telegram.Chat{ID: -100123, Type: "supergroup"}, Text: "ахаха",
+				ReplyToMessage: &telegram.Message{MessageID: 11, From: botUser, Animation: &telegram.Animation{FileID: "gif"}},
+			},
+			want: false,
+		},
+		{
+			name: "video note reply without trigger",
+			message: telegram.Message{
+				Chat: telegram.Chat{ID: -100123, Type: "supergroup"}, Text: "ого",
+				ReplyToMessage: &telegram.Message{MessageID: 12, From: botUser, VideoNote: &telegram.VideoNote{FileID: "vn"}},
+			},
+			want: false,
+		},
+		{
+			name: "audio reply without trigger",
+			message: telegram.Message{
+				Chat: telegram.Chat{ID: -100123, Type: "supergroup"}, Text: "крутой трек",
+				ReplyToMessage: &telegram.Message{MessageID: 13, From: botUser, Audio: &telegram.Audio{FileID: "aud"}},
+			},
+			want: false,
+		},
+		{
+			name: "album photo reply without trigger",
+			message: telegram.Message{
+				Chat: telegram.Chat{ID: -100123, Type: "supergroup"}, Text: "красиво",
+				ReplyToMessage: &telegram.Message{MessageID: 14, From: botUser, MediaGroupID: "alb1", Photo: []telegram.PhotoSize{{FileID: "ph"}}},
+			},
+			want: false,
+		},
+		{
+			name: "video reply with trigger",
+			message: telegram.Message{
+				Chat: telegram.Chat{ID: -100123, Type: "supergroup"}, Text: "Мяу, что это за песня?",
+				ReplyToMessage: &telegram.Message{MessageID: 10, From: botUser, Video: &telegram.Video{FileID: "vid"}},
+			},
+			want: true,
+		},
+		{
+			name: "voice reply to bot video",
+			message: telegram.Message{
+				Chat: telegram.Chat{ID: -100123, Type: "supergroup"}, Voice: &telegram.Voice{FileID: "v"},
+				ReplyToMessage: &telegram.Message{MessageID: 10, From: botUser, Video: &telegram.Video{FileID: "vid"}},
+			},
+			want: true,
+		},
+		{
+			name: "reply to bot sticker",
+			message: telegram.Message{
+				Chat: telegram.Chat{ID: -100123, Type: "supergroup"}, Text: "жиза",
+				ReplyToMessage: &telegram.Message{MessageID: 15, From: botUser, Sticker: &telegram.Sticker{FileID: "stk"}},
+			},
+			want: true,
+		},
+		{
+			name: "reply to bot text",
+			message: telegram.Message{
+				Chat: telegram.Chat{ID: -100123, Type: "supergroup"}, Text: "почему?",
+				ReplyToMessage: &telegram.Message{MessageID: 16, From: botUser, Text: "Вот ответ"},
+			},
+			want: true,
+		},
+		{
+			name: "mentioned bot while replying to another user video",
+			message: telegram.Message{
+				Chat: telegram.Chat{ID: -100123, Type: "supergroup"}, Text: "@nyande_bot что это?",
+				Entities:       []telegram.MessageEntity{{Type: "mention", Offset: 0, Length: 11}},
+				ReplyToMessage: &telegram.Message{MessageID: 17, From: otherUser, Video: &telegram.Video{FileID: "vid"}},
+			},
+			want: true,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := application.shouldHandleGroupLLM(&test.message); got != test.want {
+				t.Fatalf("shouldHandleGroupLLM() = %t, want %t", got, test.want)
+			}
+		})
+	}
+}

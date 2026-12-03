@@ -73,4 +73,12 @@ func TestMediaCacheBoundsBytesAndExpires(t *testing.T) {
 	if cache.Has(1, 1) || len(cache.Get(1, 3)) != 0 || cache.bytes != 0 {
 		t.Fatal("expired data must be released even without a new insertion")
 	}
+	for _, id := range []int{1, 2, 3, 4, 5} {
+		if !cache.Seen(1, id) {
+			t.Fatalf("Seen(1, %d) = false after eviction/oversize/expiry, want true", id)
+		}
+	}
+	if cache.Seen(1, 99) || cache.Seen(2, 1) {
+		t.Fatal("Seen returned true for unknown or other-chat message")
+	}
 }

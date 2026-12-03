@@ -69,16 +69,20 @@ type cachedAttachment struct {
 	PreviewFileID string // Telegram sticker thumbnail, used only if rendering fails.
 }
 
+const maxSeenMediaIDs = 4096
+
 type mediaCache struct {
-	mu       sync.Mutex
-	maximum  int
-	maxBytes int64
-	bytes    int64
-	ttl      time.Duration
-	now      func() time.Time
-	items    map[mediaKey][]cachedAttachment
-	expires  map[mediaKey]time.Time
-	order    []mediaKey
+	mu        sync.Mutex
+	maximum   int
+	maxBytes  int64
+	bytes     int64
+	ttl       time.Duration
+	now       func() time.Time
+	items     map[mediaKey][]cachedAttachment
+	expires   map[mediaKey]time.Time
+	order     []mediaKey
+	seen      map[mediaKey]struct{}
+	seenOrder []mediaKey
 }
 
 type mediaKey struct {
@@ -88,7 +92,8 @@ type mediaKey struct {
 
 func newMediaCache(maximum int) *mediaCache {
 	return &mediaCache{maximum: maximum, maxBytes: 64 << 20, ttl: 30 * time.Minute,
-		now: time.Now, items: make(map[mediaKey][]cachedAttachment), expires: make(map[mediaKey]time.Time)}
+		now: time.Now, items: make(map[mediaKey][]cachedAttachment), expires: make(map[mediaKey]time.Time),
+		seen: make(map[mediaKey]struct{})}
 }
 
 func (c *mediaCache) Put(chatID int64, messages []telegram.Message, attachments []cachedAttachment) {
@@ -102,6 +107,7 @@ func (c *mediaCache) Put(chatID int64, messages []telegram.Message, attachments 
 	// Deliveries retain the attachment order, including a partially sent album.
 	for index, message := range messages[:min(len(messages), len(attachments))] {
 		key := mediaKey{ChatID: chatID, MessageID: message.MessageID}
+		c.recordSeen(key)
 		c.remove(key)
 		size := int64(len(attachments[index].Data))
 		if c.maximum <= 0 || size > c.maxBytes {
@@ -170,6 +176,31 @@ func (c *mediaCache) Has(chatID int64, messageID int) bool {
 	c.pruneExpired(c.now())
 	_, exists := c.items[mediaKey{ChatID: chatID, MessageID: messageID}]
 	return exists
+}
+
+func (c *mediaCache) Seen(chatID int64, messageID int) bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, seen := c.seen[mediaKey{ChatID: chatID, MessageID: messageID}]
+	return seen
+}
+
+func (c *mediaCache) recordSeen(key mediaKey) {
+	if c.seen == nil {
+		c.seen = make(map[mediaKey]struct{})
+	}
+	if _, exists := c.seen[key]; exists {
+		return
+	}
+	if len(c.seenOrder) >= maxSeenMediaIDs {
+		delete(c.seen, c.seenOrder[0])
+		c.seenOrder = c.seenOrder[1:]
+	}
+	c.seen[key] = struct{}{}
+	c.seenOrder = append(c.seenOrder, key)
 }
 
 func cloneAttachments(source []cachedAttachment) []cachedAttachment {
