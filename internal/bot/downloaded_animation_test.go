@@ -379,7 +379,7 @@ func TestParseVideoProbeJSONDimensionsRotationAndDuration(t *testing.T) {
 	}
 }
 
-func TestDownloadedUploadPopulatesDimensionsAndTranscodesIncompatibleVideo(t *testing.T) {
+func TestDownloadedUploadPopulatesDimensionsWithoutReencodingAudioVideo(t *testing.T) {
 	compatible := downloadedAnimationFixture(t, ".mp4", true)
 	b := &Bot{}
 	upload, err := b.downloadedUpload(context.Background(), downloader.Media{
@@ -411,25 +411,11 @@ func TestDownloadedUploadPopulatesDimensionsAndTranscodesIncompatibleVideo(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	converted, err := b.downloadedUpload(ctx, downloader.Media{
-		Kind: "video", Name: "reel.webm", MIME: "video/webm", Data: vp9Data,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if converted.Kind != "video" || converted.Name != "reel.mp4" || converted.MIME != "video/mp4" || converted.Width != 64 || converted.Height != 48 {
-		t.Fatalf("unexpected converted upload: kind=%q name=%q mime=%q w=%d h=%d", converted.Kind, converted.Name, converted.MIME, converted.Width, converted.Height)
-	}
-	info, err := b.probeVideo(ctx, converted.Data, converted.Name)
-	if err != nil || !info.HasVideo || !info.HasAudio || info.VideoCodec != "h264" || info.AudioCodec != "aac" {
-		t.Fatalf("converted video is not H.264+AAC MP4: %+v, %v", info, err)
-	}
-
 	bMissing := &Bot{cfg: config.Config{FFmpegPath: filepath.Join(t.TempDir(), "missing-ffmpeg")}}
-	fallback, err := bMissing.downloadedUpload(ctx, downloader.Media{
+	preserved, err := bMissing.downloadedUpload(ctx, downloader.Media{
 		Kind: "video", Name: "reel.webm", MIME: "video/webm", Data: vp9Data,
 	})
-	if err != nil || fallback.Kind != "video" || !bytes.Equal(fallback.Data, vp9Data) || fallback.Width != 64 || fallback.Height != 48 {
-		t.Fatalf("fallback on missing ffmpeg failed: kind=%q w=%d h=%d identical=%t err=%v", fallback.Kind, fallback.Width, fallback.Height, bytes.Equal(fallback.Data, vp9Data), err)
+	if err != nil || preserved.Kind != "video" || !bytes.Equal(preserved.Data, vp9Data) || preserved.Width != 64 || preserved.Height != 48 {
+		t.Fatalf("audio video should populate dimensions without re-encoding: kind=%q w=%d h=%d identical=%t err=%v", preserved.Kind, preserved.Width, preserved.Height, bytes.Equal(preserved.Data, vp9Data), err)
 	}
 }
