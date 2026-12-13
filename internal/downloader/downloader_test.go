@@ -208,8 +208,13 @@ func TestInstagramYTDLPOptionsAndPortraitFormat(t *testing.T) {
 		}
 	}
 	formats := ytdlpMediaFormats(instaURL)
-	if len(formats) != 1 || !strings.Contains(formats[0], "[width<=1080][height>?1080]") || !strings.Contains(formats[0], "[height<=1080]") {
-		t.Fatalf("unexpected non-YouTube format selector: %v", formats)
+	if len(formats) != 1 || formats[0] != "bv*+ba/b" {
+		t.Fatalf("unexpected Instagram format selector: %v", formats)
+	}
+	redditURL, _ := url.Parse("https://www.reddit.com/r/cats/comments/abc/title/")
+	redditFormats := ytdlpMediaFormats(redditURL)
+	if len(redditFormats) != 1 || !strings.Contains(redditFormats[0], "[width<=1080][height>?1080]") || !strings.Contains(redditFormats[0], "[height<=1080]") {
+		t.Fatalf("unexpected non-YouTube format selector: %v", redditFormats)
 	}
 
 	ytdlp, err := exec.LookPath("yt-dlp")
@@ -283,13 +288,13 @@ func TestInstagramYTDLPOptionsAndPortraitFormat(t *testing.T) {
 			want: "l1080+aud",
 		},
 		{
-			name: "4k portrait capped at 1080p",
+			name: "4k portrait selects highest source",
 			formats: []format{
 				audio,
 				stream("p1080", 1080, 1920, "avc1", "none", "mp4"),
 				stream("p2160", 2160, 3840, "avc1", "none", "mp4"),
 			},
-			want: "p1080+aud",
+			want: "p2160+aud",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

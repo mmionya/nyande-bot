@@ -7,7 +7,7 @@ from instagram_photos import InstagramPhotosIE
 
 with YoutubeDL({
     "quiet": True,
-    "format": "(bv*[width<=1080][height>?1080]/bv*[height<=1080])+ba/(b[width<=1080][height>?1080]/b[height<=1080])/b",
+    "format": "bv*+ba/b",
     "format_sort": ["hasvid", "res", "fps", "vcodec:h264", "acodec:aac", "ext:mp4:m4a"],
 }) as ydl:
     extractor = InstagramPhotosIE(ydl)
@@ -117,3 +117,10 @@ with YoutubeDL({
         {"format_id": "audio", "url": "https://example.org/audio.m4a", "ext": "m4a", "vcodec": "none", "acodec": "mp4a.40.2"},
     ])
     assert higher_res_vp9["format_id"] == "vp9_1080+audio"
+
+    uhd_reel = select_reel([
+        {"format_id": "p1080", "url": "https://example.org/1080.mp4", "ext": "mp4", "width": 1080, "height": 1920, "vcodec": "avc1.64002A", "acodec": "none"},
+        {"format_id": "p2160", "url": "https://example.org/2160.mp4", "ext": "mp4", "width": 2160, "height": 3840, "vcodec": "avc1.640033", "acodec": "none"},
+        {"format_id": "audio", "url": "https://example.org/audio.m4a", "ext": "m4a", "vcodec": "none", "acodec": "mp4a.40.2"},
+    ])
+    assert uhd_reel["format_id"] == "p2160+audio"

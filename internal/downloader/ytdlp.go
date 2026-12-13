@@ -250,6 +250,7 @@ func (d *Downloader) downloadYTDLPAttempt(ctx context.Context, value *url.URL, f
 }
 
 const instagramFormatSort = "hasvid,res,fps,vcodec:h264,acodec:aac,ext:mp4:m4a"
+const instagramMediaFormat = "bv*+ba/b"
 
 var nonYouTubeMediaFormat = boundedVideoFormat("bv*", "1080") + "+ba/" + boundedVideoFormat("b", "1080") + "/b"
 
@@ -280,6 +281,9 @@ func ytdlpMediaOptionsForFormat(value *url.URL, format string) []string {
 }
 
 func ytdlpMediaFormats(value *url.URL) []string {
+	if IsInstagram(value) {
+		return []string{instagramMediaFormat}
+	}
 	if !IsYouTube(value) {
 		return []string{nonYouTubeMediaFormat}
 	}
