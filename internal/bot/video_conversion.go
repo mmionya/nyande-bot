@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,6 +23,9 @@ type videoProbe struct {
 	AudioCodec  string
 	PixelFormat string
 	FormatName  string
+	Width       int
+	Height      int
+	Duration    int
 }
 
 var errVideoTooLarge = errors.New(resources.Get("telegram.video.too_large"))
@@ -63,7 +68,7 @@ func (b *Bot) probeVideoFile(ctx context.Context, input string) (videoProbe, err
 	defer cancel()
 	command := exec.CommandContext(probeCtx, firstString(b.cfg.FFprobePath, "ffprobe"),
 		"-v", "error", "-protocol_whitelist", "file,pipe", "-format_whitelist", videoInputFormats,
-		"-show_entries", "stream=codec_type,codec_name,pix_fmt:stream_disposition=attached_pic:format=format_name",
+		"-show_entries", "stream=codec_type,codec_name,pix_fmt,width,height,duration:stream_tags=rotate:stream_side_data=rotation:stream_disposition=attached_pic:format=format_name,duration",
 		"-of", "json", input,
 	)
 	output, err := command.CombinedOutput()
@@ -73,28 +78,51 @@ func (b *Bot) probeVideoFile(ctx context.Context, input string) (videoProbe, err
 		}
 		return videoProbe{}, fmt.Errorf(resources.Get("telegram.error.video_probe"), err, strings.TrimSpace(string(output)))
 	}
+	return parseVideoProbeJSON(output)
+}
+
+func parseVideoProbeJSON(data []byte) (videoProbe, error) {
 	var result struct {
 		Streams []struct {
 			CodecType   string `json:"codec_type"`
 			CodecName   string `json:"codec_name"`
 			PixelFormat string `json:"pix_fmt"`
+			Width       int    `json:"width"`
+			Height      int    `json:"height"`
+			Duration    string `json:"duration"`
+			Tags        struct {
+				Rotate string `json:"rotate"`
+			} `json:"tags"`
+			SideDataList []struct {
+				Rotation *float64 `json:"rotation"`
+			} `json:"side_data_list"`
 			Disposition struct {
 				AttachedPicture int `json:"attached_pic"`
 			} `json:"disposition"`
 		} `json:"streams"`
 		Format struct {
-			Name string `json:"format_name"`
+			Name     string `json:"format_name"`
+			Duration string `json:"duration"`
 		} `json:"format"`
 	}
-	if err := json.Unmarshal(output, &result); err != nil {
+	if err := json.Unmarshal(data, &result); err != nil {
 		return videoProbe{}, fmt.Errorf(resources.Get("telegram.error.video_probe"), err, "")
 	}
 	info := videoProbe{FormatName: result.Format.Name}
+	videoDuration := ""
 	for _, stream := range result.Streams {
 		switch stream.CodecType {
 		case "video":
 			if !info.HasVideo && stream.Disposition.AttachedPicture == 0 {
 				info.HasVideo, info.VideoCodec, info.PixelFormat = true, stream.CodecName, stream.PixelFormat
+				width, height := stream.Width, stream.Height
+				if rot, ok := streamRotation(stream.SideDataList, stream.Tags.Rotate); ok {
+					if int(math.Round(math.Abs(rot)))%180 == 90 {
+						width, height = height, width
+					}
+				}
+				info.Width, info.Height = width, height
+				videoDuration = stream.Duration
 			}
 		case "audio":
 			if !info.HasAudio {
@@ -102,7 +130,37 @@ func (b *Bot) probeVideoFile(ctx context.Context, input string) (videoProbe, err
 			}
 		}
 	}
+	info.Duration = parseRoundedSeconds(result.Format.Duration, videoDuration)
 	return info, nil
+}
+
+func streamRotation(sideData []struct {
+	Rotation *float64 `json:"rotation"`
+}, tagRotate string) (float64, bool) {
+	for _, entry := range sideData {
+		if entry.Rotation != nil && !math.IsNaN(*entry.Rotation) && !math.IsInf(*entry.Rotation, 0) {
+			return *entry.Rotation, true
+		}
+	}
+	if raw := strings.TrimSpace(tagRotate); raw != "" {
+		if rot, err := strconv.ParseFloat(raw, 64); err == nil && !math.IsNaN(rot) && !math.IsInf(rot, 0) {
+			return rot, true
+		}
+	}
+	return 0, false
+}
+
+func parseRoundedSeconds(candidates ...string) int {
+	for _, raw := range candidates {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		if seconds, err := strconv.ParseFloat(raw, 64); err == nil && !math.IsNaN(seconds) && !math.IsInf(seconds, 0) && seconds > 0 {
+			return int(math.Round(seconds))
+		}
+	}
+	return 0
 }
 
 // prepareVideoMP4 preserves the entire video and copies compatible streams.

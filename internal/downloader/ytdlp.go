@@ -249,6 +249,16 @@ func (d *Downloader) downloadYTDLPAttempt(ctx context.Context, value *url.URL, f
 	return Result{Items: items, Caption: caption, Source: source}, nil
 }
 
+const instagramFormatSort = "hasvid,res,fps,vcodec:h264,acodec:aac,ext:mp4:m4a"
+
+var nonYouTubeMediaFormat = boundedVideoFormat("bv*", "1080") + "+ba/" + boundedVideoFormat("b", "1080") + "/b"
+
+func boundedVideoFormat(video, limit string) string {
+	// Try full-height portrait streams before their lower-resolution renditions.
+	// A known width within the limit also suffices when height is missing.
+	return "(" + video + "[width<=" + limit + "][height>?" + limit + "]/" + video + "[height<=" + limit + "])"
+}
+
 func ytdlpMediaOptions(value *url.URL) []string {
 	return ytdlpMediaOptionsForFormat(value, ytdlpMediaFormats(value)[0])
 }
@@ -262,14 +272,16 @@ func ytdlpMediaOptionsForFormat(value *url.URL, format string) []string {
 		// Bound stalled requests and retries before trying another source.
 		// The socket timeout does not cap the duration of an active download.
 		options = append(options, "--socket-timeout", "15", "--extractor-retries", "1",
-			"--retries", "2", "--fragment-retries", "2")
+			"--retries", "2", "--fragment-retries", "2",
+			"--format-sort", instagramFormatSort,
+			"--postprocessor-args", "Merger:-movflags +faststart")
 	}
 	return append(options, "--format", format)
 }
 
 func ytdlpMediaFormats(value *url.URL) []string {
 	if !IsYouTube(value) {
-		return []string{"bestvideo[height<=1080]+bestaudio/best[height<=1080]/best"}
+		return []string{nonYouTubeMediaFormat}
 	}
 	heights := []int{1080, 720, 480, 360, 240, 144}
 	formats := make([]string, 0, len(heights))
@@ -282,9 +294,7 @@ func ytdlpMediaFormats(value *url.URL) []string {
 func youtubeMediaFormat(shortSide int) string {
 	limit := strconv.Itoa(shortSide)
 	bounded := func(video string) string {
-		// Try full-height portrait streams before their lower-resolution renditions.
-		// A known width within the limit also suffices when height is missing.
-		return "(" + video + "[width<=" + limit + "][height>?" + limit + "]/" + video + "[height<=" + limit + "])"
+		return boundedVideoFormat(video, limit)
 	}
 	return bounded("bestvideo[ext=mp4][vcodec^=av01]") + "+bestaudio[ext=m4a]/" +
 		bounded("bestvideo[ext=mp4][vcodec^=hev1]") + "+bestaudio[ext=m4a]/" +

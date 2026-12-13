@@ -7,7 +7,8 @@ from instagram_photos import InstagramPhotosIE
 
 with YoutubeDL({
     "quiet": True,
-    "format": "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best",
+    "format": "(bv*[width<=1080][height>?1080]/bv*[height<=1080])+ba/(b[width<=1080][height>?1080]/b[height<=1080])/b",
+    "format_sort": ["hasvid", "res", "fps", "vcodec:h264", "acodec:aac", "ext:mp4:m4a"],
 }) as ydl:
     extractor = InstagramPhotosIE(ydl)
     product = {
@@ -88,3 +89,31 @@ with YoutubeDL({
         assert not extractor._extract_product_media({
             **product, "image_versions2": {"candidates": candidates},
         })["formats"]
+
+    def select_reel(formats):
+        return ydl.process_ie_result({
+            "id": "reel",
+            "title": "reel",
+            "formats": formats,
+        }, download=False)
+
+    portrait_reel = select_reel([
+        {"format_id": "low", "url": "https://example.org/540.mp4", "ext": "mp4", "width": 540, "height": 960, "vcodec": "avc1", "acodec": "mp4a"},
+        {"format_id": "hd", "url": "https://example.org/1080.mp4", "ext": "mp4", "width": 1080, "height": 1920, "vcodec": "avc1", "acodec": "mp4a"},
+        {"format_id": "sd", "url": "https://example.org/360.mp4", "ext": "mp4", "width": 360, "height": 640, "vcodec": "avc1", "acodec": "mp4a"},
+    ])
+    assert portrait_reel["format_id"] == "hd"
+
+    equal_res = select_reel([
+        {"format_id": "vp9", "url": "https://example.org/vp9.mp4", "ext": "mp4", "width": 1080, "height": 1920, "vcodec": "vp09.00.40.08", "acodec": "none"},
+        {"format_id": "h264", "url": "https://example.org/h264.mp4", "ext": "mp4", "width": 1080, "height": 1920, "vcodec": "avc1.64002A", "acodec": "none"},
+        {"format_id": "audio", "url": "https://example.org/audio.m4a", "ext": "m4a", "vcodec": "none", "acodec": "mp4a.40.2"},
+    ])
+    assert equal_res["format_id"] == "h264+audio"
+
+    higher_res_vp9 = select_reel([
+        {"format_id": "vp9_1080", "url": "https://example.org/vp9_1080.mp4", "ext": "mp4", "width": 1080, "height": 1920, "vcodec": "vp09.00.40.08", "acodec": "none"},
+        {"format_id": "h264_720", "url": "https://example.org/h264_720.mp4", "ext": "mp4", "width": 720, "height": 1280, "vcodec": "avc1.64001F", "acodec": "none"},
+        {"format_id": "audio", "url": "https://example.org/audio.m4a", "ext": "m4a", "vcodec": "none", "acodec": "mp4a.40.2"},
+    ])
+    assert higher_res_vp9["format_id"] == "vp9_1080+audio"

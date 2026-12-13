@@ -187,6 +187,134 @@ func TestInstagramYTDLPBoundsNetworkRetriesOnlyForInstagram(t *testing.T) {
 	}
 }
 
+func TestInstagramYTDLPOptionsAndPortraitFormat(t *testing.T) {
+	instaURL, _ := url.Parse("https://www.instagram.com/reel/ABC123/")
+	instaOpts := ytdlpMediaOptions(instaURL)
+	if !containsAdjacent(instaOpts, "--format-sort", instagramFormatSort) {
+		t.Fatalf("expected Instagram --format-sort %q, got %v", instagramFormatSort, instaOpts)
+	}
+	if !containsAdjacent(instaOpts, "--postprocessor-args", "Merger:-movflags +faststart") {
+		t.Fatalf("expected Instagram faststart merger args, got %v", instaOpts)
+	}
+	for _, other := range []string{
+		"https://www.youtube.com/watch?v=abcdefghijk",
+		"https://www.reddit.com/r/cats/comments/abc/title/",
+		"https://www.pinterest.com/pin/123/",
+	} {
+		value, _ := url.Parse(other)
+		opts := ytdlpMediaOptions(value)
+		if slices.Contains(opts, "--format-sort") || slices.Contains(opts, "--postprocessor-args") {
+			t.Fatalf("Instagram sorting/faststart leaked to %s: %v", other, opts)
+		}
+	}
+	formats := ytdlpMediaFormats(instaURL)
+	if len(formats) != 1 || !strings.Contains(formats[0], "[width<=1080][height>?1080]") || !strings.Contains(formats[0], "[height<=1080]") {
+		t.Fatalf("unexpected non-YouTube format selector: %v", formats)
+	}
+
+	ytdlp, err := exec.LookPath("yt-dlp")
+	if err != nil {
+		t.Skip("yt-dlp is not installed")
+	}
+	type format = map[string]any
+	stream := func(id string, width, height int, vcodec, acodec, ext string) format {
+		return format{
+			"format_id": id, "url": "https://example.com/" + id + "." + ext, "ext": ext,
+			"vcodec": vcodec, "acodec": acodec, "width": width, "height": height,
+		}
+	}
+	audio := stream("aud", 0, 0, "none", "mp4a.40.2", "m4a")
+	for _, tc := range []struct {
+		name    string
+		formats []format
+		want    string
+	}{
+		{
+			name: "portrait reel 1080x1920 over 540x960",
+			formats: []format{
+				audio,
+				stream("p540", 540, 960, "avc1.64001f", "none", "mp4"),
+				stream("p1080", 1080, 1920, "avc1.64002a", "none", "mp4"),
+			},
+			want: "p1080+aud",
+		},
+		{
+			name: "portrait post 1080x1350",
+			formats: []format{
+				audio,
+				stream("p720", 720, 900, "avc1.64001f", "none", "mp4"),
+				stream("p1080_45", 1080, 1350, "avc1.64002a", "none", "mp4"),
+			},
+			want: "p1080_45+aud",
+		},
+		{
+			name: "equal resolution prefers avc1 over vp09",
+			formats: []format{
+				audio,
+				stream("vp9_1080", 1080, 1920, "vp09.00.40.08", "none", "mp4"),
+				stream("h264_1080", 1080, 1920, "avc1.64002a", "none", "mp4"),
+			},
+			want: "h264_1080+aud",
+		},
+		{
+			name: "higher resolution vp09 beats lower resolution avc1",
+			formats: []format{
+				audio,
+				stream("h264_720", 720, 1280, "avc1.64001f", "none", "mp4"),
+				stream("vp9_1080", 1080, 1920, "vp09.00.40.08", "none", "mp4"),
+			},
+			want: "vp9_1080+aud",
+		},
+		{
+			name: "progressive portrait stream",
+			formats: []format{
+				stream("prog540", 540, 960, "avc1", "mp4a", "mp4"),
+				stream("prog1080", 1080, 1920, "avc1", "mp4a", "mp4"),
+			},
+			want: "prog1080",
+		},
+		{
+			name: "landscape 1080p",
+			formats: []format{
+				audio,
+				stream("l720", 1280, 720, "avc1", "none", "mp4"),
+				stream("l1080", 1920, 1080, "avc1", "none", "mp4"),
+			},
+			want: "l1080+aud",
+		},
+		{
+			name: "4k portrait capped at 1080p",
+			formats: []format{
+				audio,
+				stream("p1080", 1080, 1920, "avc1", "none", "mp4"),
+				stream("p2160", 2160, 3840, "avc1", "none", "mp4"),
+			},
+			want: "p1080+aud",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := map[string]any{
+				"id": "reel", "title": "reel", "extractor": "Instagram", "webpage_url": instaURL.String(),
+				"formats": tc.formats,
+			}
+			data, err := json.Marshal(info)
+			if err != nil {
+				t.Fatal(err)
+			}
+			infoPath := filepath.Join(t.TempDir(), "reel.info.json")
+			if err := os.WriteFile(infoPath, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			output, err := exec.Command(ytdlp, "--ignore-config", "--simulate", "--no-warnings",
+				"--load-info-json", infoPath, "--format", formats[0], "--format-sort", instagramFormatSort,
+				"--print", "format_id").CombinedOutput()
+			if err != nil || strings.TrimSpace(string(output)) != tc.want {
+				t.Fatalf("expected %s, got %s (%v)", tc.want, output, err)
+			}
+		})
+	}
+}
+
 func TestYouTubeYTDLPFormatsFallBackToLowerResolutions(t *testing.T) {
 	value, err := url.Parse("https://www.youtube.com/watch?v=abcdefghijk")
 	if err != nil {

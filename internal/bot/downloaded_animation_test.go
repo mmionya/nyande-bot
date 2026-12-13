@@ -322,3 +322,114 @@ func downloadedAnimationResponse(t *testing.T, result any) *http.Response {
 	}
 	return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(body))}
 }
+
+func TestParseVideoProbeJSONDimensionsRotationAndDuration(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		payload    string
+		wantWidth  int
+		wantHeight int
+		wantDur    int
+	}{
+		{
+			name:       "portrait without rotation",
+			payload:    `{"format":{"format_name":"mov,mp4","duration":"12.6"},"streams":[{"codec_type":"video","codec_name":"h264","pix_fmt":"yuv420p","width":1080,"height":1920},{"codec_type":"audio","codec_name":"aac"}]}`,
+			wantWidth:  1080,
+			wantHeight: 1920,
+			wantDur:    13,
+		},
+		{
+			name:       "side data rotation swaps dimensions",
+			payload:    `{"format":{"format_name":"mov,mp4","duration":"5.2"},"streams":[{"codec_type":"video","codec_name":"h264","pix_fmt":"yuv420p","width":1920,"height":1080,"side_data_list":[{"rotation":-90}]}]}`,
+			wantWidth:  1080,
+			wantHeight: 1920,
+			wantDur:    5,
+		},
+		{
+			name:       "side data 180 keeps dimensions",
+			payload:    `{"format":{"format_name":"mov,mp4","duration":"4.0"},"streams":[{"codec_type":"video","codec_name":"h264","pix_fmt":"yuv420p","width":1280,"height":720,"side_data_list":[{"rotation":180}]}]}`,
+			wantWidth:  1280,
+			wantHeight: 720,
+			wantDur:    4,
+		},
+		{
+			name:       "tags rotate fallback and stream duration fallback",
+			payload:    `{"format":{"format_name":"mov,mp4"},"streams":[{"codec_type":"video","codec_name":"h264","pix_fmt":"yuv420p","width":1920,"height":1080,"duration":"8.4","tags":{"rotate":"90"}}]}`,
+			wantWidth:  1080,
+			wantHeight: 1920,
+			wantDur:    8,
+		},
+		{
+			name:       "skips attached pic stream",
+			payload:    `{"format":{"format_name":"mov,mp4","duration":"3.0"},"streams":[{"codec_type":"video","codec_name":"mjpeg","width":300,"height":300,"disposition":{"attached_pic":1}},{"codec_type":"video","codec_name":"h264","pix_fmt":"yuv420p","width":1080,"height":1350}]}`,
+			wantWidth:  1080,
+			wantHeight: 1350,
+			wantDur:    3,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info, err := parseVideoProbeJSON([]byte(tc.payload))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !info.HasVideo || info.Width != tc.wantWidth || info.Height != tc.wantHeight || info.Duration != tc.wantDur {
+				t.Fatalf("got %+v, want width=%d height=%d duration=%d", info, tc.wantWidth, tc.wantHeight, tc.wantDur)
+			}
+		})
+	}
+}
+
+func TestDownloadedUploadPopulatesDimensionsAndTranscodesIncompatibleVideo(t *testing.T) {
+	compatible := downloadedAnimationFixture(t, ".mp4", true)
+	b := &Bot{}
+	upload, err := b.downloadedUpload(context.Background(), downloader.Media{
+		Kind: "video", Name: "reel.mp4", MIME: "video/mp4", Data: compatible,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if upload.Kind != "video" || upload.Width != 64 || upload.Height != 48 || !bytes.Equal(upload.Data, compatible) {
+		t.Fatalf("compatible MP4 should keep bytes and set dimensions: kind=%q w=%d h=%d identical=%t", upload.Kind, upload.Width, upload.Height, bytes.Equal(upload.Data, compatible))
+	}
+
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg is not installed")
+	}
+	if _, err := exec.LookPath("ffprobe"); err != nil {
+		t.Skip("ffprobe is not installed")
+	}
+	vp9Path := filepath.Join(t.TempDir(), "vp9.webm")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if out, err := exec.CommandContext(ctx, "ffmpeg", "-hide_banner", "-loglevel", "error",
+		"-f", "lavfi", "-i", "color=size=64x48:rate=15", "-f", "lavfi", "-i", "sine=frequency=440",
+		"-t", "0.2", "-threads", "1", "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8",
+		"-c:a", "libopus", "-y", vp9Path).CombinedOutput(); err != nil {
+		t.Fatalf("create vp9 fixture: %v: %s", err, out)
+	}
+	vp9Data, err := os.ReadFile(vp9Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	converted, err := b.downloadedUpload(ctx, downloader.Media{
+		Kind: "video", Name: "reel.webm", MIME: "video/webm", Data: vp9Data,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if converted.Kind != "video" || converted.Name != "reel.mp4" || converted.MIME != "video/mp4" || converted.Width != 64 || converted.Height != 48 {
+		t.Fatalf("unexpected converted upload: kind=%q name=%q mime=%q w=%d h=%d", converted.Kind, converted.Name, converted.MIME, converted.Width, converted.Height)
+	}
+	info, err := b.probeVideo(ctx, converted.Data, converted.Name)
+	if err != nil || !info.HasVideo || !info.HasAudio || info.VideoCodec != "h264" || info.AudioCodec != "aac" {
+		t.Fatalf("converted video is not H.264+AAC MP4: %+v, %v", info, err)
+	}
+
+	bMissing := &Bot{cfg: config.Config{FFmpegPath: filepath.Join(t.TempDir(), "missing-ffmpeg")}}
+	fallback, err := bMissing.downloadedUpload(ctx, downloader.Media{
+		Kind: "video", Name: "reel.webm", MIME: "video/webm", Data: vp9Data,
+	})
+	if err != nil || fallback.Kind != "video" || !bytes.Equal(fallback.Data, vp9Data) || fallback.Width != 64 || fallback.Height != 48 {
+		t.Fatalf("fallback on missing ffmpeg failed: kind=%q w=%d h=%d identical=%t err=%v", fallback.Kind, fallback.Width, fallback.Height, bytes.Equal(fallback.Data, vp9Data), err)
+	}
+}

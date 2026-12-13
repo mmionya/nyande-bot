@@ -34,15 +34,20 @@ func (b *Bot) downloadedUpload(ctx context.Context, item downloader.Media) (tele
 		log.Printf(resources.Get("telegram.log.animation_prepare_failed"), err)
 		return upload, nil
 	}
-	if !info.HasVideo || (info.HasAudio && item.Kind != "animation") {
+	if !info.HasVideo {
 		return upload, nil
 	}
-	if !info.HasAudio && info.VideoCodec == "h264" && info.PixelFormat == "yuv420p" &&
-		strings.Contains(info.FormatName, "mp4") && strings.EqualFold(filepath.Ext(item.Name), ".mp4") {
-		upload.Kind = "animation"
+	upload.Width, upload.Height, upload.Duration = info.Width, info.Height, info.Duration
+	compatibleMP4 := info.VideoCodec == "h264" && info.PixelFormat == "yuv420p" &&
+		strings.Contains(info.FormatName, "mp4") && strings.EqualFold(filepath.Ext(item.Name), ".mp4")
+	silent := !info.HasAudio || item.Kind == "animation"
+	if compatibleMP4 && ((silent && !info.HasAudio) || (!silent && info.AudioCodec == "aac")) {
+		if silent {
+			upload.Kind = "animation"
+		}
 		return upload, nil
 	}
-	data, err := b.prepareVideoMP4(ctx, item.Data, item.Name, true)
+	data, err := b.prepareVideoMP4(ctx, item.Data, item.Name, silent)
 	if err != nil {
 		if ctx.Err() != nil {
 			return upload, ctx.Err()
@@ -50,8 +55,16 @@ func (b *Bot) downloadedUpload(ctx context.Context, item downloader.Media) (tele
 		log.Printf(resources.Get("telegram.log.animation_prepare_failed"), err)
 		return upload, nil
 	}
-	upload.Kind, upload.MIME, upload.Data, upload.URL = "animation", "video/mp4", data, ""
+	kind := "video"
+	if silent {
+		kind = "animation"
+	}
+	upload.Kind, upload.MIME, upload.Data, upload.URL = kind, "video/mp4", data, ""
 	upload.Name = strings.TrimSuffix(item.Name, filepath.Ext(item.Name)) + ".mp4"
+	if info.VideoCodec != "h264" || info.PixelFormat != "yuv420p" {
+		upload.Width += upload.Width % 2
+		upload.Height += upload.Height % 2
+	}
 	return upload, nil
 }
 

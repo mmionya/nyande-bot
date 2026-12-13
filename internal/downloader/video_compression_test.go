@@ -328,3 +328,34 @@ func TestCompressVideoRealFFmpegPreservesDurationAndAudio(t *testing.T) {
 		t.Fatalf("video or audio was lost: %s", probe)
 	}
 }
+
+func TestEncodeCompressedVideoOrientationAwareScaling(t *testing.T) {
+	requirePOSIXFixture(t)
+	for _, tc := range []struct {
+		name               string
+		bitrate            int64
+		wantShort, wantLong string
+	}{
+		{"1080p tier", 3000000, "1080", "1920"},
+		{"720p tier", 1500000, "720", "1280"},
+		{"480p tier", 600000, "480", "854"},
+		{"360p tier", 300000, "360", "640"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, input, encoder := compressionFixture(t, validCompressionProbe, "touch \"$output\"\n")
+			video := compressionVideoInfo{duration: 10, videoIndex: 0, hasAudio: true}
+			output := filepath.Join(t.TempDir(), "out.mp4")
+			if err := d.encodeCompressedVideo(context.Background(), input, output, video, tc.bitrate, 96000); err != nil {
+				t.Fatal(err)
+			}
+			argsData, err := os.ReadFile(encoder + ".args")
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantFilter := fmt.Sprintf("scale=w='min(if(gt(ih,iw),%s,%s),iw)':h='min(if(gt(ih,iw),%s,%s),ih)'", tc.wantShort, tc.wantLong, tc.wantLong, tc.wantShort)
+			if !strings.Contains(string(argsData), wantFilter) {
+				t.Fatalf("expected filter containing %q, got:\n%s", wantFilter, argsData)
+			}
+		})
+	}
+}

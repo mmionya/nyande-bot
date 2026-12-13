@@ -250,16 +250,22 @@ func (d *Downloader) probeCompressionVideo(ctx context.Context, filename string)
 }
 
 func (d *Downloader) encodeCompressedVideo(ctx context.Context, input, output string, video compressionVideoInfo, videoBitrate, audioBitrate int64) error {
-	width, height := 1280, 720
+	longSide, shortSide := 1920, 1080
+	if videoBitrate < 2500000 {
+		longSide, shortSide = 1280, 720
+	}
 	if videoBitrate < 900000 {
-		width, height = 854, 480
+		longSide, shortSide = 854, 480
 	}
 	if videoBitrate < 450000 {
-		width, height = 640, 360
+		longSide, shortSide = 640, 360
 	}
 	// Expressions use the dimensions after FFmpeg's automatic rotation, retain
-	// the aspect ratio, and never enlarge a smaller input.
-	filter := fmt.Sprintf("scale=w='min(%d,iw)':h='min(%d,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2", width, height)
+	// the aspect ratio for both landscape and portrait videos, and never enlarge a smaller input.
+	filter := fmt.Sprintf(
+		"scale=w='min(if(gt(ih,iw),%d,%d),iw)':h='min(if(gt(ih,iw),%d,%d),ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
+		shortSide, longSide, longSide, shortSide,
+	)
 	arguments := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-y",
 		"-threads", "1", "-filter_threads", "1", "-protocol_whitelist", "file,pipe", "-format_whitelist", compressionInputFormats, "-i", input,
 		"-map", "0:" + strconv.Itoa(video.videoIndex), "-map", "0:a:0?", "-sn", "-dn",

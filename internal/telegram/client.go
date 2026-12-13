@@ -335,6 +335,17 @@ func (c *Client) SendUpload(ctx context.Context, chatID int64, upload Upload, re
 		if field == "video" {
 			payload["supports_streaming"] = true
 		}
+		if field == "video" || field == "animation" {
+			if upload.Width > 0 {
+				payload["width"] = upload.Width
+			}
+			if upload.Height > 0 {
+				payload["height"] = upload.Height
+			}
+			if upload.Duration > 0 {
+				payload["duration"] = upload.Duration
+			}
+		}
 		if field == "audio" {
 			if upload.Title != "" {
 				payload["title"] = upload.Title
@@ -362,6 +373,17 @@ func (c *Client) SendUpload(ctx context.Context, chatID int64, upload Upload, re
 	}
 	if field == "video" {
 		_ = writer.WriteField("supports_streaming", "true")
+	}
+	if field == "video" || field == "animation" {
+		if upload.Width > 0 {
+			_ = writer.WriteField("width", strconv.Itoa(upload.Width))
+		}
+		if upload.Height > 0 {
+			_ = writer.WriteField("height", strconv.Itoa(upload.Height))
+		}
+		if upload.Duration > 0 {
+			_ = writer.WriteField("duration", strconv.Itoa(upload.Duration))
+		}
 	}
 	if field == "audio" {
 		if upload.Title != "" {
@@ -476,6 +498,18 @@ func (c *Client) SendMediaGroup(ctx context.Context, chatID int64, uploads []Upl
 			kind = "document"
 		}
 		item := map[string]any{"type": kind}
+		if kind == "video" {
+			item["supports_streaming"] = true
+			if upload.Width > 0 {
+				item["width"] = upload.Width
+			}
+			if upload.Height > 0 {
+				item["height"] = upload.Height
+			}
+			if upload.Duration > 0 {
+				item["duration"] = upload.Duration
+			}
+		}
 		if upload.Caption != "" {
 			item["caption"] = upload.Caption
 		}

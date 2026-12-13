@@ -248,6 +248,8 @@ type Upload struct {
 	Title     string
 	Performer string
 	Duration  int
+	Width     int
+	Height    int
 	Thumbnail []byte
 }
 
