@@ -90,3 +90,85 @@ func TestInstagramCaptionKeepsMetadataAcrossFallbacks(t *testing.T) {
 		})
 	}
 }
+
+func TestInstagramYTDLPCaptionMatchesTikTokAndTwitter(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		info map[string]any
+		want string
+	}{
+		{
+			name: "reel with display name and handle omits synthetic title",
+			info: map[string]any{
+				"title":       "Video by lia.glia",
+				"description": "Slavoj Zizek on Kinder Surprise, Chinese GULAG and the inner void of chocolate egg",
+				"uploader":    "Lia Barsonidze",
+				"channel":     "lia.glia",
+			},
+			want: "Slavoj Zizek on Kinder Surprise, Chinese GULAG and the inner void of chocolate egg\n\nLia Barsonidze (@lia.glia)",
+		},
+		{
+			name: "empty description formats author",
+			info: map[string]any{
+				"title":    "Video by lia.glia",
+				"uploader": "Lia Barsonidze",
+				"channel":  "lia.glia",
+			},
+			want: "Lia Barsonidze (@lia.glia)",
+		},
+		{
+			name: "handle only",
+			info: map[string]any{
+				"title":       "Post by lia.glia",
+				"description": "Caption",
+				"channel":     "lia.glia",
+			},
+			want: "Caption\n\n@lia.glia",
+		},
+		{
+			name: "display name equal to handle",
+			info: map[string]any{
+				"title":       "Video by lia.glia",
+				"description": "Caption",
+				"uploader":    "lia.glia",
+				"channel":     "lia.glia",
+			},
+			want: "Caption\n\n@lia.glia",
+		},
+		{
+			name: "display name without handle",
+			info: map[string]any{
+				"title":       "Video by lia",
+				"description": "Caption",
+				"uploader":    "Lia Barsonidze",
+			},
+			want: "Caption\n\nLia Barsonidze",
+		},
+		{
+			name: "multiline description preserves paragraphs",
+			info: map[string]any{
+				"title":       "Video by lia.glia",
+				"description": "Line 1\n\nLine 2",
+				"uploader":    "Lia Barsonidze",
+				"channel":     "lia.glia",
+			},
+			want: "Line 1\n\nLine 2\n\nLia Barsonidze (@lia.glia)",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := instagramYTDLPCaptionFromInfo(tc.info); got != tc.want {
+				t.Fatalf("caption=%q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	long := instagramYTDLPCaptionFromInfo(map[string]any{
+		"title":       "Video by lia.glia",
+		"description": strings.Repeat("я", 1500),
+		"uploader":    "Lia Barsonidze",
+		"channel":     "lia.glia",
+	})
+	if len([]rune(long)) > mediaCaptionLimit || !strings.HasSuffix(long, "…\n\nLia Barsonidze (@lia.glia)") {
+		t.Fatalf("long caption lost attribution or exceeded limit: %q", long)
+	}
+}

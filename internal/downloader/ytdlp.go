@@ -163,7 +163,7 @@ func (d *Downloader) downloadYTDLPAttempt(ctx context.Context, value *url.URL, f
 		fullPath := filepath.Join(directory, entry.Name())
 		if strings.HasSuffix(entry.Name(), ".info.json") {
 			if caption == "" {
-				caption = ytdlpCaption(fullPath, isYouTube)
+				caption = ytdlpCaption(fullPath, isYouTube, IsInstagram(value))
 			}
 			continue
 		}
@@ -326,7 +326,7 @@ var (
 	errYTDLPMediaTooLarge = errors.New(resources.Get("downloader.error.yt_dlp_media_is_too_large"))
 )
 
-func ytdlpCaption(filename string, titleOnly bool) string {
+func ytdlpCaption(filename string, titleOnly, isInstagram bool) string {
 	data, err := os.ReadFile(filename)
 	if err != nil {
 		return ""
@@ -335,7 +335,16 @@ func ytdlpCaption(filename string, titleOnly bool) string {
 	if json.Unmarshal(data, &info) != nil {
 		return ""
 	}
+	if isInstagram {
+		return instagramYTDLPCaptionFromInfo(info)
+	}
 	return ytdlpCaptionFromInfo(info, titleOnly)
+}
+
+func instagramYTDLPCaptionFromInfo(info map[string]any) string {
+	description, _ := info["description"].(string)
+	author := instagramAuthor(firstMapString(info, "uploader", "creator"), firstMapString(info, "channel"))
+	return formatMediaCaption(description, author)
 }
 
 func ytdlpCaptionFromInfo(info map[string]any, titleOnly bool) string {
