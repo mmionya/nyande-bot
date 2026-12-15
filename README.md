@@ -304,8 +304,11 @@ enables OpenRouter's server-side web search with the Perplexity engine. Search
 results inform the answer, but the bot does not append a separate source list.
 
 Per-chat history is persisted in `LLM_HISTORY_FILE` across container restarts;
-`/reset` removes it from memory and disk. Long answers are split across multiple
-Telegram messages instead of being truncated.
+`/reset` removes it from memory and disk (including its rolling summary). When
+`LLM_ROLLING_SUMMARY_ENABLED=true` (the default), messages evicted past
+`LLM_MAX_HISTORY_MESSAGES` are asynchronously folded into a rolling summary
+for up to 24 hours instead of being silently lost. Long answers are split across
+multiple Telegram messages instead of being truncated.
 
 Long-term memory is stored separately in the SQLite database at
 `LLM_MEMORY_FILE`. Personal records are scoped to both the Telegram chat and user,
@@ -324,8 +327,13 @@ instructed to respect requests not to remember something and skip guesses, other
 people's messages, and transient requests. Use `/memory` to inspect records,
 `/pin_memory` to pin or unpin an item (group chat pins require an admin), and
 `/forget` or `/forget_all` (`/forget_all chat` for shared memory, admins only)
-to remove them. Obvious passwords, API keys, and tokens are rejected. Set
-`LLM_MEMORY_ENABLED=false` to disable the feature.
+to remove them. When `LLM_EMBEDDING_MODEL` is configured (defaults to
+`openai/text-embedding-3-small` on OpenRouter; set to `off` to disable),
+memories are indexed with vector embeddings for hybrid FTS5 + semantic recall
+and search. Group chat admins can also opt into background memory consolidation
+("sleep") via `/memory_sleep on` so the bot periodically distills new `chatlog`
+messages into shared chat lore. Obvious passwords, API keys, and tokens are
+rejected. Set `LLM_MEMORY_ENABLED=false` to disable the feature.
 
 
 In private chats, the bot responds to ordinary text and media messages. In a
@@ -506,6 +514,7 @@ an invalid ban file stops startup instead of silently losing the bans.
 | `/pin_memory id` | pin or unpin a long-term memory (shared chat pins require an admin) |
 | `/forget id` | delete one long-term memory by id |
 | `/forget_all` | delete all personal long-term memories (`/forget_all chat` clears shared chat memory, admins only) |
+| `/memory_sleep on\|off\|status\|run` | configure or run background consolidation of shared group memory from `chatlog` (admins only) |
 | `/round` | convert video into a square Telegram Video Note |
 | `/voice` | convert audio or video into a Telegram Voice message |
 | `/audio` | extract audio from video, audio, a voice message, or a video note as MP3 |

@@ -22,9 +22,12 @@ import (
 	"github.com/mmionya/nyande-bot/resources"
 )
 
-const maxAgentSteps = 3
-
-const serverSearchRetryDelay = 5 * time.Minute
+const (
+	maxAgentSteps          = 3
+	serverSearchRetryDelay = 5 * time.Minute
+	summaryMaxIdle         = 24 * time.Hour
+	maxSummaryRunes        = 1200
+)
 
 var errAnswerLimit = errors.New(resources.Get("llm.error.answer_limit"))
 
@@ -72,8 +75,14 @@ type Client struct {
 	http                *http.Client
 	mu                  sync.Mutex
 	history             map[int64][]chatMessage
+	summaries           map[int64]chatSummary
+	summarizing         map[int64]bool
+	summaryGen          map[int64]uint64
+	summaryWG           sync.WaitGroup
 	historyErr          error
 	serverSearchRetryAt time.Time // guarded by mu
+	embedRetryAt        time.Time // guarded by mu
+	now                 func() time.Time
 }
 
 type chatMessage struct {
@@ -125,7 +134,11 @@ func New(cfg config.Config) *Client {
 		http: &http.Client{
 			Timeout: cfg.LLMTimeout,
 		},
-		history: make(map[int64][]chatMessage),
+		history:     make(map[int64][]chatMessage),
+		summaries:   make(map[int64]chatSummary),
+		summarizing: make(map[int64]bool),
+		summaryGen:  make(map[int64]uint64),
+		now:         time.Now,
 	}
 	if err := client.loadHistory(); err != nil {
 		client.historyErr = fmt.Errorf(resources.Get("llm.error.history_unavailable"), err)
@@ -146,13 +159,24 @@ func (c *Client) Reset(chatID int64) bool {
 		return false
 	}
 	_, exists := c.history[chatID]
+	_, summaryExists := c.summaries[chatID]
 	delete(c.history, chatID)
-	if exists {
+	delete(c.summaries, chatID)
+	c.summaryGen[chatID]++
+	if exists || summaryExists {
 		if err := c.persistHistoryLocked(); err != nil {
 			log.Printf(resources.Get("llm.log.could_not_persist_history_reset"), err)
 		}
 	}
-	return exists
+	return exists || summaryExists
+}
+
+// WaitSummaries waits for any in-flight asynchronous rolling summary tasks.
+func (c *Client) WaitSummaries() {
+	if c == nil {
+		return
+	}
+	c.summaryWG.Wait()
 }
 
 func (c *Client) Ask(ctx context.Context, request Request) (string, error) {
@@ -253,12 +277,21 @@ func (c *Client) Ask(ctx context.Context, request Request) (string, error) {
 		systemPrompt += "\n\n" + agentSystemInstruction
 	}
 
-	messages := []chatMessage{{Role: "system", Content: systemPrompt}}
+	var historyTail []chatMessage
+	var summary chatSummary
 	if request.Agent == nil {
 		c.mu.Lock()
-		messages = append(messages, c.history[request.ChatID]...)
+		historyTail = append([]chatMessage(nil), c.history[request.ChatID]...)
+		summary = c.summaries[request.ChatID]
 		c.mu.Unlock()
+		if summary.Text != "" && c.now().UTC().Unix()-summary.UpdatedAt <= int64(summaryMaxIdle.Seconds()) {
+			systemPrompt += resources.Get("llm.prompt.conversation_summary_heading") +
+				summary.Text + resources.Get("llm.prompt.conversation_summary_instruction")
+		}
 	}
+
+	messages := []chatMessage{{Role: "system", Content: systemPrompt}}
+	messages = append(messages, historyTail...)
 	messages = append(messages, chatMessage{Role: "user", Content: content})
 	if c.cfg.LLMCooldown > 0 {
 		select {
@@ -461,10 +494,37 @@ func (c *Client) complete(ctx context.Context, messages []chatMessage, tools []m
 	}
 }
 
+// CompleteJSON runs a single non-tool completion at low temperature for
+// structured background tasks such as rolling summaries and memory sleep.
+func (c *Client) CompleteJSON(ctx context.Context, systemPrompt, userPrompt string, maxTokens int) (string, error) {
+	if !c.cfg.LLMEnabled {
+		return "", errors.New(resources.Get("llm.error.disabled"))
+	}
+	if maxTokens <= 0 {
+		maxTokens = 1024
+	}
+	messages := []chatMessage{
+		{Role: "system", Content: systemPrompt},
+		{Role: "user", Content: userPrompt},
+	}
+	response, err := c.completeAttemptWithTemp(ctx, messages, nil, false, maxTokens, 0.2)
+	if err != nil {
+		return "", err
+	}
+	if len(response.Choices) == 0 {
+		return "", errors.New(resources.Get("llm.error.no_choices"))
+	}
+	return formatAnswer(response.Choices[0].Message.Content), nil
+}
+
 func (c *Client) completeAttempt(ctx context.Context, messages []chatMessage, tools []map[string]any, allowTools bool, maxTokens int) (completionResponse, error) {
+	return c.completeAttemptWithTemp(ctx, messages, tools, allowTools, maxTokens, c.cfg.LLMTemperature)
+}
+
+func (c *Client) completeAttemptWithTemp(ctx context.Context, messages []chatMessage, tools []map[string]any, allowTools bool, maxTokens int, temperature float64) (completionResponse, error) {
 	payload := map[string]any{
 		"model": c.cfg.LLMModel, "messages": messages,
-		"temperature": c.cfg.LLMTemperature, "max_tokens": maxTokens,
+		"temperature": temperature, "max_tokens": maxTokens,
 	}
 	if allowTools && len(tools) > 0 {
 		payload["tools"] = tools
@@ -523,10 +583,79 @@ func (c *Client) saveHistoryWithContext(ctx context.Context, chatID int64, user,
 		chatMessage{Role: "user", Content: user},
 		chatMessage{Role: "assistant", Content: assistant},
 	)
+	var evicted []chatMessage
 	if maximum := c.cfg.LLMMaxHistory; maximum > 0 && len(history) > maximum {
+		evicted = append([]chatMessage(nil), history[:len(history)-maximum]...)
 		history = history[len(history)-maximum:]
 	}
 	c.history[chatID] = history
+	if err := c.persistHistoryLocked(); err != nil {
+		log.Printf(resources.Get("llm.log.could_not_persist_history"), err)
+	}
+	if len(evicted) > 0 && c.cfg.LLMEnabled && c.cfg.LLMRollingSummary && !c.summarizing[chatID] {
+		var prevSummary string
+		if existing := c.summaries[chatID]; existing.Text != "" &&
+			c.now().UTC().Unix()-existing.UpdatedAt <= int64(summaryMaxIdle.Seconds()) {
+			prevSummary = existing.Text
+		}
+		gen := c.summaryGen[chatID]
+		c.summarizing[chatID] = true
+		c.summaryWG.Add(1)
+		go c.runRollingSummary(chatID, gen, prevSummary, evicted)
+	}
+}
+
+func (c *Client) runRollingSummary(chatID int64, gen uint64, prevSummary string, evicted []chatMessage) {
+	defer c.summaryWG.Done()
+	defer func() {
+		c.mu.Lock()
+		delete(c.summarizing, chatID)
+		c.mu.Unlock()
+	}()
+
+	var prompt strings.Builder
+	if prevSummary != "" {
+		prompt.WriteString("Previous summary:\n")
+		prompt.WriteString(prevSummary)
+		prompt.WriteString("\n\n")
+	}
+	prompt.WriteString("Newly evicted messages:\n")
+	for _, msg := range evicted {
+		text, _ := msg.Content.(string)
+		text = strings.TrimSpace(text)
+		if text == "" {
+			continue
+		}
+		prompt.WriteString(msg.Role)
+		prompt.WriteString(": ")
+		prompt.WriteString(text)
+		prompt.WriteByte('\n')
+	}
+
+	bgCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	summary, err := c.CompleteJSON(bgCtx, resources.Get("llm.prompt.rolling_summary_system"), prompt.String(), 512)
+	if err != nil {
+		log.Printf(resources.Get("llm.log.summary_failed"), chatID, err)
+		return
+	}
+	summary = strings.TrimSpace(summary)
+	if summary == "" {
+		return
+	}
+	if runes := []rune(summary); len(runes) > maxSummaryRunes {
+		summary = strings.TrimSpace(string(runes[:maxSummaryRunes]))
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.summaryGen[chatID] != gen || c.historyErr != nil {
+		return
+	}
+	if c.summaries == nil {
+		c.summaries = make(map[int64]chatSummary)
+	}
+	c.summaries[chatID] = chatSummary{Text: summary, UpdatedAt: c.now().UTC().Unix()}
 	if err := c.persistHistoryLocked(); err != nil {
 		log.Printf(resources.Get("llm.log.could_not_persist_history"), err)
 	}

@@ -161,7 +161,15 @@ func (s *Store) initialize() error {
 			expires_at INTEGER,
 			last_used_at INTEGER NOT NULL DEFAULT 0,
 			use_count INTEGER NOT NULL DEFAULT 0,
+			embedding BLOB,
+			embedding_model TEXT NOT NULL DEFAULT '',
 			UNIQUE(chat_id, user_id, content)
+		)`,
+		`CREATE TABLE IF NOT EXISTS sleep_settings (
+			chat_id INTEGER PRIMARY KEY,
+			enabled INTEGER NOT NULL DEFAULT 0,
+			last_message_id INTEGER NOT NULL DEFAULT 0,
+			last_run_at INTEGER NOT NULL DEFAULT 0
 		)`,
 	} {
 		if _, err := s.db.Exec(statement); err != nil {
@@ -175,6 +183,8 @@ func (s *Store) initialize() error {
 		{"expires_at", `INTEGER`},
 		{"last_used_at", `INTEGER NOT NULL DEFAULT 0`},
 		{"use_count", `INTEGER NOT NULL DEFAULT 0`},
+		{"embedding", `BLOB`},
+		{"embedding_model", `TEXT NOT NULL DEFAULT ''`},
 	} {
 		var exists bool
 		if err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('memories') WHERE name = ?)`, column.name).Scan(&exists); err != nil {
@@ -349,9 +359,18 @@ func (s *Store) Update(ctx context.Context, chatID, userID, memoryID int64, chan
 		WHERE chat_id = ? AND user_id = ? AND content = ? AND id != ?`, chatID, userID, content, memoryID); err != nil {
 		return Memory{}, err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE memories SET content = ?, kind = ?, expires_at = ?, updated_at = ?
-		WHERE id = ?`, content, string(kind), expires, now.Unix(), memoryID); err != nil {
-		return Memory{}, err
+	if content != current.Content {
+		if _, err := tx.ExecContext(ctx, `UPDATE memories
+			SET content = ?, kind = ?, expires_at = ?, updated_at = ?, embedding = NULL, embedding_model = ''
+			WHERE id = ?`, content, string(kind), expires, now.Unix(), memoryID); err != nil {
+			return Memory{}, err
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx, `UPDATE memories
+			SET content = ?, kind = ?, expires_at = ?, updated_at = ?
+			WHERE id = ?`, content, string(kind), expires, now.Unix(), memoryID); err != nil {
+			return Memory{}, err
+		}
 	}
 	updated, err := scanOne(tx.QueryRowContext(ctx, `SELECT `+columns+` FROM memories WHERE id = ?`, memoryID))
 	if err != nil {
@@ -374,96 +393,13 @@ func (s *Store) Get(ctx context.Context, chatID, memoryID int64) (Memory, error)
 // Recall returns every active pinned memory followed by up to limit other
 // memories, preferring full-text matches with query and then recent ones.
 func (s *Store) Recall(ctx context.Context, chatID, userID int64, query string, limit int) ([]Memory, error) {
-	now := s.now().UTC().Unix()
-	seen := make(map[int64]bool)
-	rows, err := s.db.QueryContext(ctx, `SELECT `+columns+` FROM memories
-		WHERE chat_id = ? AND user_id = ? AND kind = 'pinned' AND `+active+`
-		ORDER BY updated_at DESC, id DESC LIMIT ?`, chatID, userID, now, MaxPinnedPerScope)
-	if err != nil {
-		return nil, err
-	}
-	result, err := scanRows(rows, nil, seen)
-	if err != nil {
-		return nil, err
-	}
-	pinned := len(result)
-	if limit > 0 {
-		if expression := ftsExpression(query); expression != "" {
-			rows, err := s.db.QueryContext(ctx, `SELECT `+prefixedColumns("m.")+`
-				FROM memories_fts AS f
-				JOIN memories AS m ON m.id = f.rowid
-				WHERE memories_fts MATCH ? AND m.chat_id = ? AND m.user_id = ? AND m.kind != 'pinned'
-					AND (m.expires_at IS NULL OR m.expires_at > ?)
-				ORDER BY bm25(memories_fts), m.updated_at DESC
-				LIMIT ?`, expression, chatID, userID, now, limit)
-			if err != nil {
-				return nil, err
-			}
-			if result, err = scanRows(rows, result, seen); err != nil {
-				return nil, err
-			}
-		}
-		if len(result)-pinned < limit {
-			rows, err := s.db.QueryContext(ctx, `SELECT `+columns+` FROM memories
-				WHERE chat_id = ? AND user_id = ? AND kind != 'pinned' AND `+active+`
-				ORDER BY max(updated_at, last_used_at) DESC, id DESC LIMIT ?`, chatID, userID, now, limit)
-			if err != nil {
-				return nil, err
-			}
-			if result, err = scanRows(rows, result, seen); err != nil {
-				return nil, err
-			}
-		}
-		if len(result) > pinned+limit {
-			result = result[:pinned+limit]
-		}
-	}
-	if err := s.touch(ctx, result[pinned:]); err != nil {
-		return nil, err
-	}
-	return result, nil
+	return s.RecallSemantic(ctx, chatID, userID, query, nil, "", limit)
 }
 
 // Search finds active memories in one scope by full-text match, falling back
 // to a substring match so short or partial words still find something.
 func (s *Store) Search(ctx context.Context, chatID, userID int64, query string, limit int) ([]Memory, error) {
-	if limit < 1 {
-		return nil, nil
-	}
-	now := s.now().UTC().Unix()
-	seen := make(map[int64]bool)
-	var result []Memory
-	if expression := ftsExpression(query); expression != "" {
-		rows, err := s.db.QueryContext(ctx, `SELECT `+prefixedColumns("m.")+`
-			FROM memories_fts AS f
-			JOIN memories AS m ON m.id = f.rowid
-			WHERE memories_fts MATCH ? AND m.chat_id = ? AND m.user_id = ?
-				AND (m.expires_at IS NULL OR m.expires_at > ?)
-			ORDER BY bm25(memories_fts), m.updated_at DESC
-			LIMIT ?`, expression, chatID, userID, now, limit)
-		if err != nil {
-			return nil, err
-		}
-		if result, err = scanRows(rows, result, seen); err != nil {
-			return nil, err
-		}
-	}
-	if needle := normalize(query); len(result) < limit && needle != "" {
-		escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(needle)
-		rows, err := s.db.QueryContext(ctx, `SELECT `+columns+` FROM memories
-			WHERE chat_id = ? AND user_id = ? AND content LIKE ? ESCAPE '\' AND `+active+`
-			ORDER BY updated_at DESC, id DESC LIMIT ?`, chatID, userID, "%"+escaped+"%", now, limit)
-		if err != nil {
-			return nil, err
-		}
-		if result, err = scanRows(rows, result, seen); err != nil {
-			return nil, err
-		}
-	}
-	if len(result) > limit {
-		result = result[:limit]
-	}
-	return result, nil
+	return s.SearchSemantic(ctx, chatID, userID, query, nil, "", limit)
 }
 
 // List returns active memories with pinned ones first.
@@ -652,4 +588,8 @@ func ftsExpression(value string) string {
 		tokens[index] = `"` + strings.ReplaceAll(token, `"`, `""`) + `"*`
 	}
 	return strings.Join(tokens, " OR ")
+}
+
+func timeFromUnix(unix int64) time.Time {
+	return time.Unix(unix, 0).UTC()
 }

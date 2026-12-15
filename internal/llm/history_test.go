@@ -3,12 +3,16 @@ package llm
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mmionya/nyande-bot/internal/config"
 	"github.com/mmionya/nyande-bot/internal/privatefile"
@@ -167,4 +171,102 @@ func privateStorageDir(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+func TestRollingSummaryPersistsInjectsExpiresAndResets(t *testing.T) {
+	path := filepath.Join(privateStorageDir(t), "history.json")
+	key := bytes.Repeat([]byte{21}, 32)
+	summaryPromptSeen := ""
+	nextSummary := "Обсуждали переезд бота на Go и выбор SQLite."
+	summaryStarted := make(chan struct{}, 1)
+	releaseSummary := make(chan struct{})
+	blockSummary := false
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			Messages []struct{ Role, Content string }
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Error(err)
+			return
+		}
+		if len(payload.Messages) > 0 && strings.Contains(payload.Messages[0].Content, "Newly evicted") ||
+			(len(payload.Messages) > 1 && strings.Contains(payload.Messages[1].Content, "Newly evicted messages")) {
+			if blockSummary {
+				select {
+				case summaryStarted <- struct{}{}:
+				default:
+				}
+				<-releaseSummary
+			}
+			_, _ = fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, nextSummary)
+			return
+		}
+		if len(payload.Messages) > 0 {
+			summaryPromptSeen = payload.Messages[0].Content
+		}
+		_, _ = fmt.Fprint(w, `{"choices":[{"message":{"content":"Ок!"}}]}`)
+	}))
+	defer server.Close()
+
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	cfg := config.Config{
+		LLMEnabled:           true,
+		LLMBaseURL:           server.URL,
+		LLMAPIKey:            "test",
+		LLMModel:             "test",
+		LLMTimeout:           2 * time.Second,
+		LLMMaxTokens:         100,
+		LLMMaxHistory:        2,
+		LLMHistoryFile:       path,
+		LLMRollingSummary:    true,
+		StorageEncryptionKey: key,
+	}
+	client := New(cfg)
+	client.now = func() time.Time { return now }
+
+	// 2 turns = 4 messages > LLMMaxHistory(2), so turn 1 is evicted and summarized.
+	client.saveHistory(42, "Давай перепишем бота на Go", "Отличная идея, возьмём SQLite.")
+	client.saveHistory(42, "Какой тест написать?", "Начнём с тестов памяти.")
+	client.WaitSummaries()
+
+	// Reload from encrypted disk and verify the rolling summary survived and injects into Ask.
+	reloaded := New(cfg)
+	reloaded.now = func() time.Time { return now.Add(time.Hour) }
+	if _, err := reloaded.Ask(context.Background(), Request{ChatID: 42, Text: "Продолжай"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(summaryPromptSeen, nextSummary) {
+		t.Fatalf("summary was not injected into system prompt: %q", summaryPromptSeen)
+	}
+
+	// After 25 hours of idle time, the old summary must expire and not be injected.
+	summaryPromptSeen = ""
+	reloaded.now = func() time.Time { return now.Add(25 * time.Hour) }
+	if _, err := reloaded.Ask(context.Background(), Request{ChatID: 42, Text: "Новая тема"}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(summaryPromptSeen, nextSummary) {
+		t.Fatalf("expired summary was still injected: %q", summaryPromptSeen)
+	}
+
+	// Reset during an in-flight rolling summary must discard its stale result.
+	blockSummary = true
+	nextSummary = "Устаревшая сводка"
+	reloaded.now = func() time.Time { return now }
+	reloaded.saveHistory(99, "Старое 1", "Ответ 1")
+	reloaded.saveHistory(99, "Старое 2", "Ответ 2")
+	<-summaryStarted
+	if !reloaded.Reset(99) {
+		t.Fatal("Reset should report existing history")
+	}
+	close(releaseSummary)
+	reloaded.WaitSummaries()
+
+	reloaded.mu.Lock()
+	_, exists := reloaded.summaries[99]
+	reloaded.mu.Unlock()
+	if exists {
+		t.Fatal("in-flight summary wrote back after Reset")
+	}
 }

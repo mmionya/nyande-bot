@@ -137,6 +137,7 @@ func (b *Bot) rememberCommand(ctx context.Context, message *telegram.Message, co
 	if created {
 		key = "memory.remember.done"
 	}
+	b.embedAndStore(ctx, item.ID, item.Content)
 	return b.sendMemoryMessage(ctx, message, resources.Format(key, map[string]any{"id": item.ID}))
 }
 
@@ -169,6 +170,7 @@ func (b *Bot) rememberChatCommand(ctx context.Context, message *telegram.Message
 	if created {
 		key = "memory.remember_chat.done"
 	}
+	b.embedAndStore(ctx, item.ID, item.Content)
 	return b.sendMemoryMessage(ctx, message, resources.Format(key, map[string]any{"id": item.ID}))
 }
 
@@ -327,11 +329,39 @@ func (b *Bot) forgetAllCommand(ctx context.Context, message *telegram.Message, a
 	return b.sendMemoryMessage(ctx, message, resources.Format("memory.forget_all.done", map[string]any{"count": count}))
 }
 
+func (b *Bot) embedText(ctx context.Context, text string) ([]float32, string) {
+	if b.llm == nil || !b.llm.EmbeddingsEnabled() {
+		return nil, ""
+	}
+	vec, err := b.llm.Embed(ctx, text)
+	if err != nil || len(vec) == 0 {
+		return nil, ""
+	}
+	return vec, b.llm.EmbeddingModel()
+}
+
+func (b *Bot) embedAndStore(ctx context.Context, memoryID int64, content string) {
+	if b.memories == nil || b.llm == nil || !b.llm.EmbeddingsEnabled() {
+		return
+	}
+	vec, model := b.embedText(ctx, content)
+	if len(vec) == 0 || model == "" {
+		return
+	}
+	if err := b.memories.SetEmbedding(ctx, memoryID, model, vec); err != nil {
+		log.Printf(resources.Get("telegram.log.memory_embed_failed"), memoryID, err)
+	}
+}
+
 func (b *Bot) recallMemories(ctx context.Context, message *telegram.Message, query string) []llm.Memory {
+	return b.recallMemoriesWithVec(ctx, message, query, nil, "")
+}
+
+func (b *Bot) recallMemoriesWithVec(ctx context.Context, message *telegram.Message, query string, vec []float32, model string) []llm.Memory {
 	if !b.memoryAvailable(message) {
 		return nil
 	}
-	items, err := b.memories.Recall(ctx, message.Chat.ID, message.From.ID, query, b.cfg.LLMMemoryRecall)
+	items, err := b.memories.RecallSemantic(ctx, message.Chat.ID, message.From.ID, query, vec, model, b.cfg.LLMMemoryRecall)
 	if err != nil {
 		log.Printf(resources.Get("telegram.log.memory_recall_failed"), message.Chat.ID, message.From.ID, err)
 		return nil
@@ -349,10 +379,14 @@ func (b *Bot) recallMemories(ctx context.Context, message *telegram.Message, que
 }
 
 func (b *Bot) recallChatMemories(ctx context.Context, message *telegram.Message, query string) []llm.Memory {
+	return b.recallChatMemoriesWithVec(ctx, message, query, nil, "")
+}
+
+func (b *Bot) recallChatMemoriesWithVec(ctx context.Context, message *telegram.Message, query string, vec []float32, model string) []llm.Memory {
 	if !b.chatMemoryAvailable(message) {
 		return nil
 	}
-	items, err := b.memories.Recall(ctx, message.Chat.ID, longmemory.ChatScope, query, b.cfg.LLMChatMemoryRecall)
+	items, err := b.memories.RecallSemantic(ctx, message.Chat.ID, longmemory.ChatScope, query, vec, model, b.cfg.LLMChatMemoryRecall)
 	if err != nil {
 		log.Printf(resources.Get("telegram.log.memory_recall_failed"), message.Chat.ID, longmemory.ChatScope, err)
 		return nil
@@ -430,6 +464,7 @@ func (b *Bot) memoryTools(message *telegram.Message) []llm.Tool {
 				if err != nil {
 					return memoryToolError(err), nil
 				}
+				b.embedAndStore(ctx, item.ID, item.Content)
 				var out string
 				switch {
 				case !created:
@@ -503,6 +538,9 @@ func (b *Bot) memoryTools(message *telegram.Message) []llm.Tool {
 				if err != nil {
 					return memoryToolError(err), nil
 				}
+				if fact != "" {
+					b.embedAndStore(ctx, updated.ID, updated.Content)
+				}
 				return fmt.Sprintf(resources.Get("tool.update_fact.updated"), updated.ID), nil
 			},
 		},
@@ -529,16 +567,17 @@ func (b *Bot) memoryTools(message *telegram.Message) []llm.Tool {
 				if scope == "chat" && !b.chatMemoryAvailable(message) {
 					return resources.Get("tool.remember_fact.chat_unavailable"), nil
 				}
+				queryVec, embedModel := b.embedText(ctx, query)
 				var results []longmemory.Memory
 				if scope == "" || scope == "all" || scope == "user" {
-					userItems, err := b.memories.Search(ctx, chatID, currentUserID, query, 10)
+					userItems, err := b.memories.SearchSemantic(ctx, chatID, currentUserID, query, queryVec, embedModel, 10)
 					if err != nil {
 						return "", err
 					}
 					results = append(results, userItems...)
 				}
 				if b.chatMemoryAvailable(message) && (scope == "" || scope == "all" || scope == "chat") {
-					chatItems, err := b.memories.Search(ctx, chatID, longmemory.ChatScope, query, 10)
+					chatItems, err := b.memories.SearchSemantic(ctx, chatID, longmemory.ChatScope, query, queryVec, embedModel, 10)
 					if err != nil {
 						return "", err
 					}

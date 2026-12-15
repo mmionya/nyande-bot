@@ -17,9 +17,15 @@ import (
 const historyFileVersion = 1
 const encryptedHistoryPrefix = "nyande-llm-history-v2\n"
 
+type chatSummary struct {
+	Text      string `json:"text"`
+	UpdatedAt int64  `json:"updated_at"`
+}
+
 type persistedHistory struct {
-	Version int                     `json:"version"`
-	Chats   map[int64][]chatMessage `json:"chats"`
+	Version   int                     `json:"version"`
+	Chats     map[int64][]chatMessage `json:"chats"`
+	Summaries map[int64]chatSummary   `json:"summaries,omitempty"`
 }
 
 func (c *Client) loadHistory() error {
@@ -71,6 +77,12 @@ func (c *Client) loadHistory() error {
 			c.history[chatID] = cleaned
 		}
 	}
+	for chatID, summary := range stored.Summaries {
+		text := strings.TrimSpace(summary.Text)
+		if text != "" {
+			c.summaries[chatID] = chatSummary{Text: text, UpdatedAt: summary.UpdatedAt}
+		}
+	}
 	if cipher != nil && !encrypted {
 		return c.persistHistoryLocked()
 	}
@@ -88,8 +100,9 @@ func (c *Client) persistHistoryLocked() error {
 		return nil
 	}
 	data, err := json.MarshalIndent(persistedHistory{
-		Version: historyFileVersion,
-		Chats:   c.history,
+		Version:   historyFileVersion,
+		Chats:     c.history,
+		Summaries: c.summaries,
 	}, "", "  ")
 	if err != nil {
 		return err

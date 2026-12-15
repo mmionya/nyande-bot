@@ -346,8 +346,9 @@ func (b *Bot) handleLLMRequest(ctx context.Context, message *telegram.Message, a
 	var memories []llm.Memory
 	var chatMemories []llm.Memory
 	if agent == nil {
-		memories = b.recallMemories(ctx, message, text)
-		chatMemories = b.recallChatMemories(ctx, message, text)
+		queryVec, embedModel := b.embedText(ctx, text)
+		memories = b.recallMemoriesWithVec(ctx, message, text, queryVec, embedModel)
+		chatMemories = b.recallChatMemoriesWithVec(ctx, message, text, queryVec, embedModel)
 	} else {
 		allowed := make([]llm.Tool, 0, 4)
 		for _, tool := range tools {

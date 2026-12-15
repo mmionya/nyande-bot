@@ -221,3 +221,40 @@ func TestChatLogStoreUpdateExistingMessage(t *testing.T) {
 		t.Fatalf("expected 0 results for old content, got %d", len(oldResults))
 	}
 }
+
+func TestChatLogSinceAndLatestMessageID(t *testing.T) {
+	ctx := context.Background()
+	for _, key := range [][]byte{nil, bytes.Repeat([]byte{0x24}, 32)} {
+		t.Run(fmt.Sprintf("encrypted=%t", key != nil), func(t *testing.T) {
+			store, err := Open(filepath.Join(privateStorageDir(t), "since.db"), 100, key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+
+			if latest, err := store.LatestMessageID(ctx, -50); err != nil || latest != 0 {
+				t.Fatalf("empty LatestMessageID = %d, err=%v", latest, err)
+			}
+			now := time.Unix(1700000000, 0).UTC()
+			for _, id := range []int{5, 10, 15, 20} {
+				if err := store.Save(ctx, Message{
+					ChatID: -50, MessageID: id, UserID: 1, DisplayName: "User",
+					Text: fmt.Sprintf("msg-%d", id), Date: now.Add(time.Duration(id) * time.Second),
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if latest, err := store.LatestMessageID(ctx, -50); err != nil || latest != 20 {
+				t.Fatalf("LatestMessageID = %d, want 20 (err=%v)", latest, err)
+			}
+			since, err := store.Since(ctx, -50, 10, 10)
+			if err != nil || len(since) != 2 || since[0].MessageID != 15 || since[1].MessageID != 20 {
+				t.Fatalf("Since(10) = %#v, err=%v", since, err)
+			}
+			limited, err := store.Since(ctx, -50, 0, 2)
+			if err != nil || len(limited) != 2 || limited[0].MessageID != 5 || limited[1].MessageID != 10 {
+				t.Fatalf("Since(0, limit=2) = %#v, err=%v", limited, err)
+			}
+		})
+	}
+}

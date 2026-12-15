@@ -48,12 +48,14 @@ type Config struct {
 	LLMTemperature       float64
 	LLMMaxHistory        int
 	LLMHistoryFile       string
+	LLMRollingSummary    bool
 	LLMTriggerWords      []string
 	LLMMemoryEnabled     bool
 	LLMMemoryFile        string
 	LLMMemoryMax         int
 	LLMMemoryRecall      int
 	LLMChatMemoryRecall  int // 0 disables shared group-chat memory.
+	LLMEmbeddingModel    string
 	LLMWebSearch         bool
 	LLMWebSearchResults  int
 	LLMTimezone          string
@@ -115,6 +117,7 @@ func Load() (Config, error) {
 		LLMTemperature:      envFloat("LLM_TEMPERATURE", 0.6, 0, 2),
 		LLMMaxHistory:       envInt("LLM_MAX_HISTORY_MESSAGES", 8, 0, 100),
 		LLMHistoryFile:      envString("LLM_HISTORY_FILE", ".nyande-llm-history.json"),
+		LLMRollingSummary:   envBool("LLM_ROLLING_SUMMARY_ENABLED", true),
 		LLMTriggerWords:     envList("LLM_TRIGGER_WORDS", []string{"мяу"}),
 		LLMMemoryEnabled:    envBool("LLM_MEMORY_ENABLED", true),
 		LLMMemoryFile:       envString("LLM_MEMORY_FILE", ".nyande-memory.db"),
@@ -144,6 +147,7 @@ func Load() (Config, error) {
 		VideoCompressionTimeout: envPositiveDurationSeconds("VIDEO_COMPRESSION_TIMEOUT_SECONDS", 5*time.Minute),
 		VideoMaxDuration:        envPositiveDurationSeconds("VIDEO_MAX_DURATION_SECONDS", 10*time.Minute),
 	}
+	cfg.LLMEmbeddingModel = envEmbeddingModel(cfg.LLMBaseURL)
 	if cfg.BotToken == "" {
 		return Config{}, errors.New(resources.Get("config.error.bot_token_is_required"))
 	}
@@ -280,6 +284,23 @@ func envRawList(name string) []string {
 		values = append(values, value)
 	}
 	return values
+}
+
+func envEmbeddingModel(baseURL string) string {
+	raw, set := os.LookupEnv("LLM_EMBEDDING_MODEL")
+	if set {
+		trimmed := strings.TrimSpace(raw)
+		switch strings.ToLower(trimmed) {
+		case "", "off", "none", "false":
+			return ""
+		default:
+			return trimmed
+		}
+	}
+	if strings.Contains(strings.ToLower(baseURL), "openrouter.ai") {
+		return "openai/text-embedding-3-small"
+	}
+	return ""
 }
 
 func envBool(name string, fallback bool) bool {

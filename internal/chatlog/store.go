@@ -422,3 +422,33 @@ func (s *Store) Recent(ctx context.Context, chatID int64, limit int) ([]Message,
 	}
 	return messages, nil
 }
+
+func (s *Store) Since(ctx context.Context, chatID int64, afterMessageID int, limit int) ([]Message, error) {
+	if limit < 1 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+messageColumns+` FROM messages
+		WHERE chat_id = ? AND message_id > ? ORDER BY message_id ASC LIMIT ?`, chatID, afterMessageID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var messages []Message
+	for rows.Next() {
+		msg, err := s.scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		messages = append(messages, msg)
+	}
+	return messages, rows.Err()
+}
+
+func (s *Store) LatestMessageID(ctx context.Context, chatID int64) (int, error) {
+	var id int
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(message_id), 0) FROM messages WHERE chat_id = ?`, chatID).Scan(&id)
+	return id, err
+}

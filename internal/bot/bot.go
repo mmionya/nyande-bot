@@ -75,6 +75,8 @@ type Bot struct {
 	checkersPending map[int64]gameChallenge
 	wordleMu        sync.Mutex
 	wordleGames     map[wordleKey]*wordleGame
+	sleepMu         sync.Mutex
+	sleepActive     map[int64]bool
 }
 
 func New(cfg config.Config) (*Bot, error) {
@@ -155,6 +157,7 @@ func New(cfg config.Config) (*Bot, error) {
 		tttGames:   make(map[int64]*ticTacToeGame), tttPending: make(map[int64]gameChallenge),
 		checkers: make(map[int64]*checkersGame), checkersPending: make(map[int64]gameChallenge),
 		wordleGames: make(map[wordleKey]*wordleGame),
+		sleepActive: make(map[int64]bool),
 		quotes:       quoteStore,
 		llmConfig:    llmConfig,
 		stickerPacks: stickerPacks,
@@ -175,6 +178,9 @@ func (b *Bot) Close() error {
 			<-done
 		}
 		b.updateWG.Wait()
+		if b.llm != nil {
+			b.llm.WaitSummaries()
+		}
 		var errs []error
 		if b.quotes != nil {
 			if err := b.quotes.Close(); err != nil {
@@ -224,6 +230,7 @@ func (b *Bot) Run(ctx context.Context) error {
 	b.identity = identity
 	log.Printf(resources.Get("telegram.log.started"), identity.Username, identity.ID, b.cfg.String())
 	workers.Go(func() { b.reminderLoop(ctx) })
+	workers.Go(func() { b.memorySleepLoop(ctx) })
 	workers.Go(func() {
 		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()
@@ -265,6 +272,7 @@ func (b *Bot) Run(ctx context.Context) error {
 		{"command": "pin_memory", "description": resources.Get("telegram.command.pin_memory")},
 		{"command": "forget", "description": resources.Get("telegram.command.forget")},
 		{"command": "forget_all", "description": resources.Get("telegram.command.forget_all")},
+		{"command": "memory_sleep", "description": resources.Get("telegram.command.memory_sleep")},
 		{"command": "ping", "description": resources.Get("telegram.command.ping")},
 		{"command": "round", "description": resources.Get("telegram.command.round")},
 		{"command": "voice", "description": resources.Get("telegram.command.voice")},
@@ -535,6 +543,8 @@ func (b *Bot) handleMessage(ctx context.Context, message *telegram.Message) (err
 			return b.forgetCommand(ctx, message, arguments)
 		case "forget_all":
 			return b.forgetAllCommand(ctx, message, arguments)
+		case "memory_sleep":
+			return b.memorySleepCommand(ctx, message, arguments)
 		case "stats":
 			return b.statsCommand(ctx, message)
 		case "donate":
