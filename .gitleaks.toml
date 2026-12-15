@@ -1,0 +1,19 @@
+title = "nyande-bot secret scanning"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Locally installed scanners and generated reports"
+paths = [
+  '''(^|[\\/])\.tools[\\/]''',
+  '''(^|[\\/])security-reports[\\/]''',
+]
+
+[[allowlists]]
+description = "Exact synthetic API-key fixture for memory rejection test"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^internal[\\/]memory[\\/]store_test\.go$''']
+regexTarget = "line"
+regexes = ['''^\s*\{"API\ key\ =\ sk\-1234567890abcdefghijkl",\ ErrSensitive\},\s*$''']

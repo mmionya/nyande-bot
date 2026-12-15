@@ -3,3 +3,5 @@
 cookies*.txt
 *.zip
 node_modules
+.tools
+security-reports

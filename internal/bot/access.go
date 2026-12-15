@@ -43,6 +43,12 @@ func (b *Bot) rejectBlockedUpdate(ctx context.Context, update telegram.Update) (
 	return true, nil
 }
 
+func (b *Bot) isBotOwner(message *telegram.Message) bool {
+	return b.access != nil && message != nil && message.SenderChat == nil &&
+		message.From != nil && !message.From.IsBot &&
+		b.access.IsOwner(strconv.FormatInt(message.From.ID, 10))
+}
+
 func (b *Bot) botBanCommand(ctx context.Context, message *telegram.Message, command, arguments string) error {
 	if message.ForwardOrigin != nil || message.IsAutomaticForward {
 		return nil
@@ -51,7 +57,7 @@ func (b *Bot) botBanCommand(ctx context.Context, message *telegram.Message, comm
 		_, err := b.telegram.SendMessage(ctx, message.Chat.ID, resources.Get(key), message.MessageID, nil)
 		return err
 	}
-	if message.SenderChat != nil || message.From == nil || !b.access.IsOwner(strconv.FormatInt(message.From.ID, 10)) {
+	if !b.isBotOwner(message) {
 		return respond("access.owner_only")
 	}
 	// Ban commands accept exactly the same unambiguous reply/ID targets as link permissions.

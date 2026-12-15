@@ -212,7 +212,7 @@ func (b *Bot) agentControlCommand(ctx context.Context, message *telegram.Message
 		return b.agentReply(ctx, message, agentNoTask)
 	}
 	progress, stopping := job.progress, job.stopping
-	owner := message.From != nil && !message.From.IsBot && message.SenderChat == nil && message.From.ID == job.ownerID
+	owner := (message.From != nil && !message.From.IsBot && message.SenderChat == nil && message.From.ID == job.ownerID) || b.isBotOwner(message)
 	if command == "agentstop" && owner {
 		job.stopping = true
 		job.cancel()

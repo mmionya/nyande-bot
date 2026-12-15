@@ -177,3 +177,101 @@ func TestBannedUserStillSubjectToLinkModeration(t *testing.T) {
 		t.Fatalf("banned user's links escaped moderation: %v", *deleted)
 	}
 }
+
+func TestBotOwnerHasAdminRightsInAnyGroup(t *testing.T) {
+	store, err := access.Open(filepath.Join(t.TempDir(), "bans.json"), []string{"1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &Bot{
+		access:   store,
+		telegram: telegram.New("test"),
+		adminCache: map[adminKey]adminEntry{
+			// Even a cached non-admin entry must not block a configured bot owner.
+			{ChatID: -100, UserID: 1}: {admin: false, expires: time.Now().Add(time.Hour)},
+			{ChatID: -100, UserID: 2}: {admin: false, expires: time.Now().Add(time.Hour)},
+			{ChatID: -100, UserID: 3}: {admin: true, expires: time.Now().Add(time.Hour)},
+		},
+		agentJobs: make(map[int64]*agentJob),
+	}
+	var messages []string
+	previous := http.DefaultTransport
+	http.DefaultTransport = moderationTransport(func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/getChatMember") {
+			t.Fatalf("unexpected getChatMember call for cached/owner check")
+		}
+		var body struct {
+			Text string `json:"text"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err == nil && body.Text != "" {
+			messages = append(messages, body.Text)
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true,"result":{"message_id":1}}`)), Header: make(http.Header)}, nil
+	})
+	t.Cleanup(func() { http.DefaultTransport = previous })
+
+	ctx := context.Background()
+	groupChat := telegram.Chat{ID: -100, Type: "supergroup"}
+	for _, tc := range []struct {
+		name string
+		msg  *telegram.Message
+		want bool
+	}{
+		{
+			name: "bot owner in group",
+			msg:  &telegram.Message{Chat: groupChat, From: &telegram.User{ID: 1}},
+			want: true,
+		},
+		{
+			name: "spoofed channel with owner From",
+			msg:  &telegram.Message{Chat: groupChat, From: &telegram.User{ID: 1}, SenderChat: &telegram.Chat{ID: -999}},
+			want: false,
+		},
+		{
+			name: "bot-flagged owner",
+			msg:  &telegram.Message{Chat: groupChat, From: &telegram.User{ID: 1, IsBot: true}},
+			want: false,
+		},
+		{
+			name: "regular group admin",
+			msg:  &telegram.Message{Chat: groupChat, From: &telegram.User{ID: 3}},
+			want: true,
+		},
+		{
+			name: "regular non-admin",
+			msg:  &telegram.Message{Chat: groupChat, From: &telegram.User{ID: 2}},
+			want: false,
+		},
+	} {
+		got, err := b.isAdmin(ctx, tc.msg)
+		if err != nil {
+			t.Fatalf("%s: unexpected error: %v", tc.name, err)
+		}
+		if got != tc.want {
+			t.Fatalf("%s: isAdmin() = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+
+	jobCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	b.agentJobs[-100] = &agentJob{
+		message: telegram.Message{Chat: groupChat, From: &telegram.User{ID: 2}},
+		ownerID: 2,
+		cancel:  cancel,
+	}
+	if err := b.agentControlCommand(ctx, &telegram.Message{Chat: groupChat, From: &telegram.User{ID: 4}}, "agentstop"); err != nil {
+		t.Fatal(err)
+	}
+	if jobCtx.Err() != nil {
+		t.Fatal("non-owner unrelated user stopped someone else's agent job")
+	}
+	if err := b.agentControlCommand(ctx, &telegram.Message{Chat: groupChat, From: &telegram.User{ID: 1}}, "agentstop"); err != nil {
+		t.Fatal(err)
+	}
+	if jobCtx.Err() == nil {
+		t.Fatal("bot owner could not stop someone else's agent job")
+	}
+	if len(messages) < 2 || !strings.Contains(messages[0], "только тот") || !strings.Contains(messages[1], "Останавливаю") {
+		t.Fatalf("unexpected /agentstop replies: %v", messages)
+	}
+}

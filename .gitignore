@@ -17,3 +17,7 @@ dist/
 .nyande-*.db*
 
 .nyande-telegram-llm.json*
+
+# Local security scanners and their reports.
+/.tools/
+/security-reports/

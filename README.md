@@ -527,6 +527,51 @@ The bot requires `yt-dlp` with its EJS component, Deno, `ffmpeg`, and `ffprobe`
 at runtime. The Docker image includes all of them. Local transcription
 additionally requires the `whisper` CLI.
 
+## Security checks
+
+With Go and Python 3.10+ installed, run from the repository root:
+
+```bash
+python scripts/security-check.py
+python scripts/security-check.py --goos linux
+```
+
+The first run installs pinned versions of [govulncheck](https://go.dev/doc/security/vuln/),
+[gosec](https://github.com/securego/gosec), and [Gitleaks](https://github.com/gitleaks/gitleaks)
+into `.tools/security`. It checks Go dependencies and source, all locally available
+Git history, and current files. Gitleaks redacts detected secrets; the known synthetic
+secret-rejection fixture has an exact allowlist entry. Other findings are not suppressed.
+Scans use the local Go toolchain, host architecture, and `CGO_ENABLED=0`; `--goos linux`
+selects Linux source files even on Windows. This does not inspect the deployed binary
+or packages installed inside Docker. Use `--install-only` to prepare tools without scanning.
+
+Reports and logs are saved in `security-reports/<goos>/`; `summary.json` records exit
+codes. Exit code 1 means findings or a failed check: inspect the logs to distinguish
+them. The Security checks GitHub Actions workflow runs on pushes and pull requests
+for Linux and Windows with Go 1.26, and retains report artifacts for seven days.
+
+To check a running website you control:
+
+```bash
+python scripts/security-web.py https://example.com/
+```
+
+This installs [ZAP](https://www.zaproxy.org/docs/automate/automation-framework/)
+2.17.1 locally after SHA-256 verification. Windows x64 also gets a portable Java 21
+runtime if Java 17+ is unavailable; other platforms require Java 17+ on PATH or in
+`JAVA_HOME`. Python is named `python3` on some Linux systems. The first Windows setup
+downloads about 350 MB. `--install-only` prepares ZAP without contacting a website.
+
+The website check crawls only the supplied origin for up to one minute, at depth two
+with two threads, then applies passive rules. Forms, authentication, browser JavaScript,
+and active attack tests are disabled. Unvisited and login-only pages are not covered.
+HTML/JSON reports and logs go into a new `security-reports/zap/` run directory.
+Exit codes: 0 clean run, 1 medium/high findings or a scan error, 2 low findings/warnings.
+Website scanning is manual and is not triggered by CI.
+
+Tools and reports are excluded from Git and Docker build contexts. Reports can contain
+source snippets, website responses, or cookies; review them before sharing.
+
 ## Oversized videos
 
 `MAX_FILE_SIZE` is the outgoing file-size limit in bytes (default 50 MiB).

@@ -195,6 +195,9 @@ func (b *Bot) isAdmin(ctx context.Context, message *telegram.Message) (bool, err
 	if message.From == nil {
 		return false, nil
 	}
+	if b.isBotOwner(message) {
+		return true, nil
+	}
 	key := adminKey{ChatID: message.Chat.ID, UserID: message.From.ID}
 	b.adminMu.Lock()
 	cached, exists := b.adminCache[key]
