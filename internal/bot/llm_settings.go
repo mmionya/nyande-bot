@@ -19,14 +19,20 @@ type llmChatSettings struct {
 	mu            sync.RWMutex
 	path          string
 	disabledChats map[int64]struct{}
+	rpChats       map[int64]struct{}
 }
 
 type storedLLMChatSettings struct {
 	DisabledChats []int64 `json:"disabled_chats"`
+	RPChats       []int64 `json:"rp_chats,omitempty"`
 }
 
 func loadLLMChatSettings(path string) (*llmChatSettings, error) {
-	settings := &llmChatSettings{path: path, disabledChats: make(map[int64]struct{})}
+	settings := &llmChatSettings{
+		path:          path,
+		disabledChats: make(map[int64]struct{}),
+		rpChats:       make(map[int64]struct{}),
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -52,6 +58,9 @@ func loadLLMChatSettings(path string) (*llmChatSettings, error) {
 	for _, chatID := range stored.DisabledChats {
 		settings.disabledChats[chatID] = struct{}{}
 	}
+	for _, chatID := range stored.RPChats {
+		settings.rpChats[chatID] = struct{}{}
+	}
 	return settings, nil
 }
 
@@ -63,6 +72,16 @@ func (s *llmChatSettings) Disabled(chatID int64) bool {
 	defer s.mu.RUnlock()
 	_, disabled := s.disabledChats[chatID]
 	return disabled
+}
+
+func (s *llmChatSettings) RPEnabled(chatID int64) bool {
+	if s == nil {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	_, enabled := s.rpChats[chatID]
+	return enabled
 }
 
 func (s *llmChatSettings) SetDisabled(chatID int64, disabled bool) error {
@@ -78,29 +97,68 @@ func (s *llmChatSettings) SetDisabled(chatID int64, disabled bool) error {
 
 	// Build and persist the replacement before changing the live state. A failed
 	// write therefore leaves both the previous file and in-memory setting intact.
-	next := make(map[int64]struct{}, len(s.disabledChats)+1)
-	for id := range s.disabledChats {
-		next[id] = struct{}{}
-	}
+	next := copyChatSet(s.disabledChats)
 	if disabled {
 		next[chatID] = struct{}{}
 	} else {
 		delete(next, chatID)
 	}
-	chatIDs := make([]int64, 0, len(next))
-	for id := range next {
-		chatIDs = append(chatIDs, id)
-	}
-	sort.Slice(chatIDs, func(i, j int) bool { return chatIDs[i] < chatIDs[j] })
-	data, err := json.MarshalIndent(storedLLMChatSettings{DisabledChats: chatIDs}, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := writeLLMChatSettings(s.path, append(data, '\n')); err != nil {
+	if err := persistLLMChatSettings(s.path, next, s.rpChats); err != nil {
 		return err
 	}
 	s.disabledChats = next
 	return nil
+}
+
+func (s *llmChatSettings) SetRPEnabled(chatID int64, enabled bool) error {
+	if s == nil {
+		return errors.New("LLM chat settings unavailable")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, wasEnabled := s.rpChats[chatID]
+	if wasEnabled == enabled {
+		return nil
+	}
+	next := copyChatSet(s.rpChats)
+	if enabled {
+		next[chatID] = struct{}{}
+	} else {
+		delete(next, chatID)
+	}
+	if err := persistLLMChatSettings(s.path, s.disabledChats, next); err != nil {
+		return err
+	}
+	s.rpChats = next
+	return nil
+}
+
+func copyChatSet(src map[int64]struct{}) map[int64]struct{} {
+	next := make(map[int64]struct{}, len(src)+1)
+	for id := range src {
+		next[id] = struct{}{}
+	}
+	return next
+}
+
+func sortedChatIDs(set map[int64]struct{}) []int64 {
+	chatIDs := make([]int64, 0, len(set))
+	for id := range set {
+		chatIDs = append(chatIDs, id)
+	}
+	sort.Slice(chatIDs, func(i, j int) bool { return chatIDs[i] < chatIDs[j] })
+	return chatIDs
+}
+
+func persistLLMChatSettings(path string, disabledChats, rpChats map[int64]struct{}) error {
+	data, err := json.MarshalIndent(storedLLMChatSettings{
+		DisabledChats: sortedChatIDs(disabledChats),
+		RPChats:       sortedChatIDs(rpChats),
+	}, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeLLMChatSettings(path, append(data, '\n'))
 }
 
 func writeLLMChatSettings(path string, data []byte) error {

@@ -199,3 +199,40 @@ func TestLLMChatSettingsConcurrentUpdates(t *testing.T) {
 		}
 	}
 }
+
+func TestLLMChatSettingsRPChatsCoexistWithDisabled(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "llm.json")
+	s, err := loadLLMChatSettings(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetDisabled(-10, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetRPEnabled(-20, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetDisabled(-30, true); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := loadLLMChatSettings(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reloaded.Disabled(-10) || !reloaded.Disabled(-30) || reloaded.Disabled(-20) {
+		t.Fatalf("disabled chats altered: -10=%t -20=%t -30=%t", reloaded.Disabled(-10), reloaded.Disabled(-20), reloaded.Disabled(-30))
+	}
+	if !reloaded.RPEnabled(-20) || reloaded.RPEnabled(-10) {
+		t.Fatalf("rp chats altered: -10=%t -20=%t", reloaded.RPEnabled(-10), reloaded.RPEnabled(-20))
+	}
+	if err := reloaded.SetRPEnabled(-20, false); err != nil {
+		t.Fatal(err)
+	}
+	reloaded2, err := loadLLMChatSettings(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded2.RPEnabled(-20) || !reloaded2.Disabled(-10) {
+		t.Fatalf("toggling RP off clobbered state: rp=%t disabled=%t", reloaded2.RPEnabled(-20), reloaded2.Disabled(-10))
+	}
+}

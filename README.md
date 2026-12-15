@@ -367,6 +367,14 @@ stored history is retained. The per-chat choice survives restarts in
 keeps it at `/app/data/telegram-llm.json` in the persistent volume. Existing
 reminders and media download commands keep working when the LLM is disabled.
 
+When `LLM_RP_BASE_URL` is configured (for example a local LM Studio server
+reached over Tailscale), `/rp on` switches the current chat to that endpoint
+while preserving normal tools, history, and memories (`LLM_RP_MODEL` can be left
+empty to auto-detect the currently loaded model via `/models`, with optional
+`LLM_RP_API_KEY`, `LLM_RP_TEMPERATURE`, and `LLM_RP_TIMEOUT_SECONDS`). `/rp off`
+returns the chat to the default cloud model, and `/rp status` (or `/rp`) checks
+whether the local server and model are online.
+
 Archive lookup is available to participants only within the current chat. The
 chat ID comes from the Telegram message and cannot be selected by tool arguments.
 Search returns recent matches for words or a phrase. It scans one chat's stored
@@ -515,6 +523,7 @@ an invalid ban file stops startup instead of silently losing the bans.
 | `/forget id` | delete one long-term memory by id |
 | `/forget_all` | delete all personal long-term memories (`/forget_all chat` clears shared chat memory, admins only) |
 | `/memory_sleep on\|off\|status\|run` | configure or run background consolidation of shared group memory from `chatlog` (admins only) |
+| `/rp on\|off\|status` | switch the chat to the configured local/RP LLM endpoint (e.g. LM Studio) |
 | `/round` | convert video into a square Telegram Video Note |
 | `/voice` | convert audio or video into a Telegram Voice message |
 | `/audio` | extract audio from video, audio, a voice message, or a video note as MP3 |

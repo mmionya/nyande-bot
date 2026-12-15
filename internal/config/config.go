@@ -58,6 +58,11 @@ type Config struct {
 	LLMEmbeddingModel    string
 	LLMWebSearch         bool
 	LLMWebSearchResults  int
+	LLMRPBaseURL         string
+	LLMRPAPIKey          string
+	LLMRPModel           string
+	LLMRPTemperature     float64
+	LLMRPTimeout         time.Duration
 	LLMTimezone          string
 	LLMVision            bool
 	LLMVideoFrames       int
@@ -126,6 +131,11 @@ func Load() (Config, error) {
 		LLMChatMemoryRecall: envInt("LLM_CHAT_MEMORY_RECALL_LIMIT", 5, 0, 20),
 		LLMWebSearch:        envBool("LLM_WEB_SEARCH_ENABLED", false),
 		LLMWebSearchResults: envInt("LLM_WEB_SEARCH_MAX_RESULTS", 5, 1, 10),
+		LLMRPBaseURL:        strings.TrimRight(strings.TrimSpace(os.Getenv("LLM_RP_BASE_URL")), "/"),
+		LLMRPAPIKey:         envString("LLM_RP_API_KEY", "lm-studio"),
+		LLMRPModel:          strings.TrimSpace(os.Getenv("LLM_RP_MODEL")),
+		LLMRPTemperature:    envFloat("LLM_RP_TEMPERATURE", -1, 0, 2),
+		LLMRPTimeout:        envDurationSeconds("LLM_RP_TIMEOUT_SECONDS", 180*time.Second),
 		LLMTimezone:         firstNonEmpty(os.Getenv("LLM_TIMEZONE"), os.Getenv("LLM_TIMEZONE_OFFSET"), "Asia/Almaty"),
 		LLMVision:           envBool("LLM_VISION_ENABLED", true),
 		LLMVideoFrames:      envInt("LLM_VIDEO_FRAME_COUNT", 3, 1, 6),

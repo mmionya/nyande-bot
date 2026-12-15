@@ -412,13 +412,17 @@ func (b *Bot) handleLLMRequest(ctx context.Context, message *telegram.Message, a
 		}
 		tools = allowed
 	}
+	var rpEndpoint *llm.EndpointOverride
+	if agent == nil && b.rpEnabled(message.Chat.ID) {
+		rpEndpoint = b.rpEndpoint()
+	}
 	answer, err := b.llm.Ask(ctx, llm.Request{
 		ChatID: message.Chat.ID, UserName: userName, Text: text,
 		ReplyContext:   replyContext(message),
 		StickerContext: stickerContext,
 		Images:         images, Transcripts: transcripts, Memories: memories, ChatMemories: chatMemories, Tools: tools,
 		CheckAnswer:    stickerCheck,
-		Documents:      docs, Agent: agent,
+		Documents:      docs, Agent: agent, Endpoint: rpEndpoint,
 	})
 	if err != nil {
 		b.state.LLMErrors.Add(1)
@@ -426,8 +430,14 @@ func (b *Bot) handleLLMRequest(ctx context.Context, message *telegram.Message, a
 		if agent != nil {
 			return err
 		}
-		_, sendErr := b.telegram.SendMessage(ctx, message.Chat.ID,
-			resources.Format("llm.error.request_failed", map[string]any{"error": err}), message.MessageID, nil)
+		replyText := resources.Format("llm.error.request_failed", map[string]any{"error": err})
+		switch {
+		case errors.Is(err, llm.ErrEndpointOffline):
+			replyText = resources.Get("rp.error.offline")
+		case errors.Is(err, llm.ErrNoModelLoaded):
+			replyText = resources.Get("rp.error.no_model")
+		}
+		_, sendErr := b.telegram.SendMessage(ctx, message.Chat.ID, replyText, message.MessageID, nil)
 		return sendErr
 	}
 	if err := ctx.Err(); err != nil {

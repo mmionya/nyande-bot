@@ -49,7 +49,8 @@ type Request struct {
 	ChatMemories   []Memory // Long-term memories shared by the whole chat.
 	Tools          []Tool
 	CheckAnswer    func(answer string) string
-	Agent          *AgentOptions // Optional isolated, bounded multi-step task.
+	Agent          *AgentOptions     // Optional isolated, bounded multi-step task.
+	Endpoint       *EndpointOverride // Optional endpoint/model override (e.g. local LM Studio).
 }
 
 type Memory struct {
@@ -189,6 +190,27 @@ func (c *Client) Ask(ctx context.Context, request Request) (string, error) {
 	if !c.cfg.LLMEnabled {
 		return "", errors.New(resources.Get("llm.error.disabled"))
 	}
+	ep := c.defaultEndpoint()
+	if request.Endpoint != nil {
+		model, err := c.ResolveModel(ctx, request.Endpoint.BaseURL, request.Endpoint.APIKey, request.Endpoint.Model)
+		if err != nil {
+			return "", err
+		}
+		ep = targetEndpoint{
+			baseURL:     strings.TrimRight(strings.TrimSpace(request.Endpoint.BaseURL), "/"),
+			apiKey:      strings.TrimSpace(request.Endpoint.APIKey),
+			model:       model,
+			temperature: c.cfg.LLMTemperature,
+			timeout:     c.cfg.LLMTimeout,
+			override:    true,
+		}
+		if request.Endpoint.Temperature >= 0 {
+			ep.temperature = request.Endpoint.Temperature
+		}
+		if request.Endpoint.Timeout > 0 {
+			ep.timeout = request.Endpoint.Timeout
+		}
+	}
 	started := time.Now()
 	userName := strings.TrimSpace(request.UserName)
 	if userName == "" {
@@ -255,7 +277,7 @@ func (c *Client) Ask(ctx context.Context, request Request) (string, error) {
 		systemPrompt = resources.Get("llm.default_system_prompt")
 	}
 	systemPrompt += "\n\n" + currentTime(c.cfg.LLMTimezone) + resources.Get("llm.prompt.current_date_instruction")
-	if c.webSearchAvailable() {
+	if c.webSearchAvailableFor(ep) {
 		systemPrompt += resources.Get("llm.prompt.web_search_instruction")
 		if request.Agent == nil {
 			systemPrompt += resources.Get("llm.prompt.web_search_no_links")
@@ -301,7 +323,7 @@ func (c *Client) Ask(ctx context.Context, request Request) (string, error) {
 		}
 	}
 
-	tools := c.requestTools(request.Tools...)
+	tools := c.requestToolsForEndpoint(ep, request.Tools...)
 	var response completionResponse
 	searchCache := map[string]string{}
 	run := newAgentRun(request.Agent)
@@ -312,7 +334,7 @@ func (c *Client) Ask(ctx context.Context, request Request) (string, error) {
 			return "", err
 		}
 		var err error
-		response, err = c.complete(ctx, messages, tools, true)
+		response, err = c.completeWithEndpoint(ctx, ep, messages, tools, true)
 		if err != nil && strings.Contains(strings.ToLower(err.Error()), "server tool request failed") {
 			fallback, replaced := localSearchFallback(tools)
 			if replaced {
@@ -321,13 +343,14 @@ func (c *Client) Ask(ctx context.Context, request Request) (string, error) {
 				c.mu.Unlock()
 				log.Printf(resources.Get("llm.log.server_search_fallback"), serverSearchRetryDelay, err)
 				tools = fallback
-				response, err = c.complete(ctx, messages, tools, true)
+				response, err = c.completeWithEndpoint(ctx, ep, messages, tools, true)
 			}
 		}
 		if err != nil {
-			if step == 0 && len(tools) > 0 && ctx.Err() == nil && !errors.Is(err, errAnswerLimit) {
+			if step == 0 && len(tools) > 0 && ctx.Err() == nil && !errors.Is(err, errAnswerLimit) &&
+				!errors.Is(err, ErrEndpointOffline) && !errors.Is(err, ErrNoModelLoaded) {
 				log.Printf(resources.Get("llm.log.retry_without_tools"), err)
-				response, err = c.complete(ctx, messages, nil, false)
+				response, err = c.completeWithEndpoint(ctx, ep, messages, nil, false)
 				tools = nil
 			}
 			if err != nil {
@@ -453,7 +476,7 @@ func (c *Client) Ask(ctx context.Context, request Request) (string, error) {
 		Role:    "user",
 		Content: finalInstruction,
 	})
-	response, err := c.complete(ctx, finalMessages, nil, false)
+	response, err := c.completeWithEndpoint(ctx, ep, finalMessages, nil, false)
 	if err != nil || len(response.Choices) == 0 {
 		if err == nil {
 			err = errors.New(resources.Get("llm.error.no_choices"))
@@ -474,6 +497,10 @@ func (c *Client) Ask(ctx context.Context, request Request) (string, error) {
 }
 
 func (c *Client) complete(ctx context.Context, messages []chatMessage, tools []map[string]any, allowTools bool) (completionResponse, error) {
+	return c.completeWithEndpoint(ctx, c.defaultEndpoint(), messages, tools, allowTools)
+}
+
+func (c *Client) completeWithEndpoint(ctx context.Context, ep targetEndpoint, messages []chatMessage, tools []map[string]any, allowTools bool) (completionResponse, error) {
 	maxTokens := c.cfg.LLMMaxTokens
 	// ponytail: one retry, capped at 32768 tokens; larger outputs need split requests
 	// or an explicitly higher LLM_MAX_TOKENS. Never replay already executed tools.
@@ -482,7 +509,7 @@ func (c *Client) complete(ctx context.Context, messages []chatMessage, tools []m
 		if err := ctx.Err(); err != nil {
 			return completionResponse{}, err
 		}
-		response, err := c.completeAttempt(ctx, messages, tools, allowTools, maxTokens)
+		response, err := c.completeAttemptWithEndpoint(ctx, ep, messages, tools, allowTools, maxTokens)
 		if err != nil || len(response.Choices) == 0 || response.Choices[0].FinishReason != "length" {
 			return response, err
 		}
@@ -507,7 +534,9 @@ func (c *Client) CompleteJSON(ctx context.Context, systemPrompt, userPrompt stri
 		{Role: "system", Content: systemPrompt},
 		{Role: "user", Content: userPrompt},
 	}
-	response, err := c.completeAttemptWithTemp(ctx, messages, nil, false, maxTokens, 0.2)
+	ep := c.defaultEndpoint()
+	ep.temperature = 0.2
+	response, err := c.completeAttemptWithEndpoint(ctx, ep, messages, nil, false, maxTokens)
 	if err != nil {
 		return "", err
 	}
@@ -518,13 +547,13 @@ func (c *Client) CompleteJSON(ctx context.Context, systemPrompt, userPrompt stri
 }
 
 func (c *Client) completeAttempt(ctx context.Context, messages []chatMessage, tools []map[string]any, allowTools bool, maxTokens int) (completionResponse, error) {
-	return c.completeAttemptWithTemp(ctx, messages, tools, allowTools, maxTokens, c.cfg.LLMTemperature)
+	return c.completeAttemptWithEndpoint(ctx, c.defaultEndpoint(), messages, tools, allowTools, maxTokens)
 }
 
-func (c *Client) completeAttemptWithTemp(ctx context.Context, messages []chatMessage, tools []map[string]any, allowTools bool, maxTokens int, temperature float64) (completionResponse, error) {
+func (c *Client) completeAttemptWithEndpoint(ctx context.Context, ep targetEndpoint, messages []chatMessage, tools []map[string]any, allowTools bool, maxTokens int) (completionResponse, error) {
 	payload := map[string]any{
-		"model": c.cfg.LLMModel, "messages": messages,
-		"temperature": temperature, "max_tokens": maxTokens,
+		"model": ep.model, "messages": messages,
+		"temperature": ep.temperature, "max_tokens": maxTokens,
 	}
 	if allowTools && len(tools) > 0 {
 		payload["tools"] = tools
@@ -534,16 +563,28 @@ func (c *Client) completeAttemptWithTemp(ctx context.Context, messages []chatMes
 	if err != nil {
 		return completionResponse{}, err
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.LLMBaseURL+"/chat/completions", bytes.NewReader(data))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, ep.baseURL+"/chat/completions", bytes.NewReader(data))
 	if err != nil {
 		return completionResponse{}, err
 	}
-	request.Header.Set("Authorization", "Bearer "+c.cfg.LLMAPIKey)
+	if ep.apiKey != "" {
+		request.Header.Set("Authorization", "Bearer "+ep.apiKey)
+	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("HTTP-Referer", "https://github.com/mmionya/nyande-bot")
 	request.Header.Set("X-Title", "nyande-bot")
-	response, err := c.http.Do(request)
+
+	httpClient := c.http
+	if ep.override && ep.timeout > 0 && ep.timeout != c.http.Timeout {
+		copied := *c.http
+		copied.Timeout = ep.timeout
+		httpClient = &copied
+	}
+	response, err := httpClient.Do(request)
 	if err != nil {
+		if ep.override && ctx.Err() == nil {
+			return completionResponse{}, fmt.Errorf("%w: %v", ErrEndpointOffline, err)
+		}
 		return completionResponse{}, err
 	}
 	defer response.Body.Close()
@@ -700,11 +741,15 @@ func openRouterWebSearchTool(maximum int) map[string]any {
 }
 
 func (c *Client) requestTools(custom ...Tool) []map[string]any {
+	return c.requestToolsForEndpoint(c.defaultEndpoint(), custom...)
+}
+
+func (c *Client) requestToolsForEndpoint(ep targetEndpoint, custom ...Tool) []map[string]any {
 	tools := make([]map[string]any, 0, 2+len(custom))
-	if !c.nativePerplexitySearch() {
+	if !nativePerplexitySearchFor(ep) {
 		tools = append(tools, currentTimeTool())
 		if c.cfg.LLMWebSearch {
-			if c.usesOpenRouter() && c.serverSearchReady() {
+			if endpointUsesOpenRouter(ep) && c.serverSearchReady() {
 				tools = append(tools, openRouterWebSearchTool(c.cfg.LLMWebSearchResults))
 			} else {
 				tools = append(tools, webSearchTool())
@@ -816,18 +861,26 @@ func longTermMemoryPrompt(heading string, memories []Memory, timezone string) st
 }
 
 func (c *Client) webSearchAvailable() bool {
-	return c.cfg.LLMWebSearch || c.nativePerplexitySearch()
+	return c.webSearchAvailableFor(c.defaultEndpoint())
 }
 
-func (c *Client) nativePerplexitySearch() bool {
-	baseURL := strings.ToLower(c.cfg.LLMBaseURL)
-	model := strings.ToLower(strings.TrimSpace(c.cfg.LLMModel))
+func (c *Client) webSearchAvailableFor(ep targetEndpoint) bool {
+	return c.cfg.LLMWebSearch || nativePerplexitySearchFor(ep)
+}
+
+func nativePerplexitySearchFor(ep targetEndpoint) bool {
+	baseURL := strings.ToLower(ep.baseURL)
+	model := strings.ToLower(strings.TrimSpace(ep.model))
 	return strings.Contains(baseURL, "api.perplexity.ai") ||
-		(c.usesOpenRouter() && strings.HasPrefix(model, "perplexity/"))
+		(endpointUsesOpenRouter(ep) && strings.HasPrefix(model, "perplexity/"))
+}
+
+func endpointUsesOpenRouter(ep targetEndpoint) bool {
+	return strings.Contains(strings.ToLower(ep.baseURL), "openrouter.ai")
 }
 
 func (c *Client) usesOpenRouter() bool {
-	return strings.Contains(strings.ToLower(c.cfg.LLMBaseURL), "openrouter.ai")
+	return endpointUsesOpenRouter(c.defaultEndpoint())
 }
 
 func currentTime(timezone string) string {
