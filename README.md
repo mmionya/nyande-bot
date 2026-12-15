@@ -308,17 +308,24 @@ Per-chat history is persisted in `LLM_HISTORY_FILE` across container restarts;
 Telegram messages instead of being truncated.
 
 Long-term memory is stored separately in the SQLite database at
-`LLM_MEMORY_FILE`. Records are scoped to both the Telegram chat and user, so
-participants in a group do not share profiles. The model receives up to
-`LLM_MEMORY_RECALL_LIMIT` relevant or recent records. During a conversation, the
-bot can proactively save useful, lasting facts the user states about themselves,
-such as their name, preferences, goals, and ongoing projects, without a
-`/remember` command. It briefly acknowledges successful saves. It is instructed
-to respect requests not to remember something and skip guesses, other people's
-messages, and transient requests. Use `/memory` to inspect records; ask it to
-forget a fact or use `/forget` and `/forget_all` to remove them. Obvious passwords,
-API keys, and tokens are rejected. Set `LLM_MEMORY_ENABLED=false` to disable the
-feature.
+`LLM_MEMORY_FILE`. Personal records are scoped to both the Telegram chat and user,
+so participants in a group do not share private profiles; in group chats, shared
+chat lore (`scope: "chat"`, `/remember_chat`) is recalled separately up to
+`LLM_CHAT_MEMORY_RECALL_LIMIT` records (set `0` to disable shared chat memory).
+Memories can be ordinary `fact`s, `pinned` standing preferences (always included
+in the prompt, up to 5 per scope), or `temporary` facts with an expiration date.
+The model receives active pinned memories plus up to `LLM_MEMORY_RECALL_LIMIT`
+relevant or recent personal records, and can search (`search_memory`) or update
+existing facts (`update_memory`) instead of duplicating them. During a
+conversation, the bot can proactively save useful, lasting facts the user states
+about themselves, such as their name, preferences, goals, and ongoing projects,
+without a `/remember` command. It briefly acknowledges successful saves. It is
+instructed to respect requests not to remember something and skip guesses, other
+people's messages, and transient requests. Use `/memory` to inspect records,
+`/pin_memory` to pin or unpin an item (group chat pins require an admin), and
+`/forget` or `/forget_all` (`/forget_all chat` for shared memory, admins only)
+to remove them. Obvious passwords, API keys, and tokens are rejected. Set
+`LLM_MEMORY_ENABLED=false` to disable the feature.
 
 
 In private chats, the bot responds to ordinary text and media messages. In a
@@ -494,9 +501,11 @@ an invalid ban file stops startup instead of silently losing the bans.
 | `/reset` | clear LLM history for the current chat |
 | `/translate [language] [URL or text]` | translate an X/Twitter post, supplied text or replied message in Telegram |
 | `/remember fact` | save a long-term memory for the current user and chat |
+| `/remember_chat fact` | save a shared long-term memory for the whole group chat |
 | `/memory` | list long-term memories and their ids |
+| `/pin_memory id` | pin or unpin a long-term memory (shared chat pins require an admin) |
 | `/forget id` | delete one long-term memory by id |
-| `/forget_all` | delete all long-term memories for the current user and chat |
+| `/forget_all` | delete all personal long-term memories (`/forget_all chat` clears shared chat memory, admins only) |
 | `/round` | convert video into a square Telegram Video Note |
 | `/voice` | convert audio or video into a Telegram Voice message |
 | `/audio` | extract audio from video, audio, a voice message, or a video note as MP3 |

@@ -344,8 +344,10 @@ func (b *Bot) handleLLMRequest(ctx context.Context, message *telegram.Message, a
 		tools = append(tools, stickerTools...)
 	}
 	var memories []llm.Memory
+	var chatMemories []llm.Memory
 	if agent == nil {
 		memories = b.recallMemories(ctx, message, text)
+		chatMemories = b.recallChatMemories(ctx, message, text)
 	} else {
 		allowed := make([]llm.Tool, 0, 4)
 		for _, tool := range tools {
@@ -370,7 +372,7 @@ func (b *Bot) handleLLMRequest(ctx context.Context, message *telegram.Message, a
 		ChatID: message.Chat.ID, UserName: userName, Text: text,
 		ReplyContext:   replyContext(message),
 		StickerContext: stickerContext,
-		Images:         images, Transcripts: transcripts, Memories: memories, Tools: tools,
+		Images:         images, Transcripts: transcripts, Memories: memories, ChatMemories: chatMemories, Tools: tools,
 		CheckAnswer:    stickerCheck,
 		Documents:      docs, Agent: agent,
 	})

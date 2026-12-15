@@ -53,6 +53,7 @@ type Config struct {
 	LLMMemoryFile        string
 	LLMMemoryMax         int
 	LLMMemoryRecall      int
+	LLMChatMemoryRecall  int // 0 disables shared group-chat memory.
 	LLMWebSearch         bool
 	LLMWebSearchResults  int
 	LLMTimezone          string
@@ -119,6 +120,7 @@ func Load() (Config, error) {
 		LLMMemoryFile:       envString("LLM_MEMORY_FILE", ".nyande-memory.db"),
 		LLMMemoryMax:        envInt("LLM_MEMORY_MAX_PER_USER", 100, 1, 1000),
 		LLMMemoryRecall:     envInt("LLM_MEMORY_RECALL_LIMIT", 5, 1, 20),
+		LLMChatMemoryRecall: envInt("LLM_CHAT_MEMORY_RECALL_LIMIT", 5, 0, 20),
 		LLMWebSearch:        envBool("LLM_WEB_SEARCH_ENABLED", false),
 		LLMWebSearchResults: envInt("LLM_WEB_SEARCH_MAX_RESULTS", 5, 1, 10),
 		LLMTimezone:         firstNonEmpty(os.Getenv("LLM_TIMEZONE"), os.Getenv("LLM_TIMEZONE_OFFSET"), "Asia/Almaty"),

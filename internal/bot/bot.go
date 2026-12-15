@@ -260,7 +260,9 @@ func (b *Bot) Run(ctx context.Context) error {
 		{"command": "stats", "description": resources.Get("telegram.command.stats")},
 		{"command": "reset", "description": resources.Get("telegram.command.reset")},
 		{"command": "remember", "description": resources.Get("telegram.command.remember")},
+		{"command": "remember_chat", "description": resources.Get("telegram.command.remember_chat")},
 		{"command": "memory", "description": resources.Get("telegram.command.memory")},
+		{"command": "pin_memory", "description": resources.Get("telegram.command.pin_memory")},
 		{"command": "forget", "description": resources.Get("telegram.command.forget")},
 		{"command": "forget_all", "description": resources.Get("telegram.command.forget_all")},
 		{"command": "ping", "description": resources.Get("telegram.command.ping")},
@@ -523,12 +525,16 @@ func (b *Bot) handleMessage(ctx context.Context, message *telegram.Message) (err
 			return err
 		case "remember":
 			return b.rememberCommand(ctx, message, arguments)
+		case "remember_chat":
+			return b.rememberChatCommand(ctx, message, arguments)
 		case "memory":
 			return b.memoryCommand(ctx, message)
+		case "pin_memory":
+			return b.pinMemoryCommand(ctx, message, arguments)
 		case "forget":
 			return b.forgetCommand(ctx, message, arguments)
 		case "forget_all":
-			return b.forgetAllCommand(ctx, message)
+			return b.forgetAllCommand(ctx, message, arguments)
 		case "stats":
 			return b.statsCommand(ctx, message)
 		case "donate":

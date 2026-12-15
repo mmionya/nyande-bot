@@ -42,15 +42,19 @@ type Request struct {
 	Images         []Image
 	Transcripts    []string
 	Documents      []documents.Document // Request-only attachment context, excluded from history.
-	Memories       []Memory
+	Memories       []Memory // Long-term memories about the current user.
+	ChatMemories   []Memory // Long-term memories shared by the whole chat.
 	Tools          []Tool
 	CheckAnswer    func(answer string) string
 	Agent          *AgentOptions // Optional isolated, bounded multi-step task.
 }
 
 type Memory struct {
-	ID      int64
-	Content string
+	ID        int64
+	Content   string
+	Kind      string    // fact, pinned or temporary.
+	AddedBy   string    // Display name of the author of a shared chat memory.
+	ExpiresAt time.Time // Zero when the memory never expires.
 }
 
 // Tool describes an application-provided function that the model can call.
@@ -237,7 +241,13 @@ func (c *Client) Ask(ctx context.Context, request Request) (string, error) {
 		systemPrompt += applicationToolsPrompt(request.Tools)
 	}
 	if len(request.Memories) > 0 {
-		systemPrompt += longTermMemoryPrompt(request.Memories)
+		systemPrompt += longTermMemoryPrompt("llm.prompt.long_term_memory_heading", request.Memories, c.cfg.LLMTimezone)
+	}
+	if len(request.ChatMemories) > 0 {
+		systemPrompt += longTermMemoryPrompt("llm.prompt.chat_memory_heading", request.ChatMemories, c.cfg.LLMTimezone)
+	}
+	if len(request.Memories) > 0 || len(request.ChatMemories) > 0 {
+		systemPrompt += resources.Get("llm.prompt.long_term_memory_instruction")
 	}
 	if request.Agent != nil {
 		systemPrompt += "\n\n" + agentSystemInstruction
@@ -639,17 +649,32 @@ func applicationToolsPrompt(tools []Tool) string {
 	return prompt.String()
 }
 
-func longTermMemoryPrompt(memories []Memory) string {
+func longTermMemoryPrompt(heading string, memories []Memory, timezone string) string {
 	type storedMemory struct {
 		ID      int64  `json:"id"`
 		Content string `json:"content"`
+		Kind    string `json:"kind,omitempty"`
+		AddedBy string `json:"added_by,omitempty"`
+		Expires string `json:"expires,omitempty"`
+	}
+	location, err := time.LoadLocation(timezone)
+	if err != nil {
+		location = parseOffset(timezone)
 	}
 	stored := make([]storedMemory, 0, len(memories))
 	for _, item := range memories {
 		content := strings.TrimSpace(item.Content)
-		if content != "" {
-			stored = append(stored, storedMemory{ID: item.ID, Content: content})
+		if content == "" {
+			continue
 		}
+		entry := storedMemory{ID: item.ID, Content: content, AddedBy: strings.TrimSpace(item.AddedBy)}
+		if item.Kind != "" && item.Kind != "fact" {
+			entry.Kind = item.Kind
+		}
+		if !item.ExpiresAt.IsZero() {
+			entry.Expires = item.ExpiresAt.In(location).Format("2006-01-02")
+		}
+		stored = append(stored, entry)
 	}
 	if len(stored) == 0 {
 		return ""
@@ -658,8 +683,7 @@ func longTermMemoryPrompt(memories []Memory) string {
 	if err != nil {
 		return ""
 	}
-	return resources.Get("llm.prompt.long_term_memory_heading") + string(data) +
-		resources.Get("llm.prompt.long_term_memory_instruction")
+	return resources.Get(heading) + string(data)
 }
 
 func (c *Client) webSearchAvailable() bool {
