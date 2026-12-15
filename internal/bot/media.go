@@ -380,9 +380,10 @@ func (b *Bot) handleLLMRequest(ctx context.Context, message *telegram.Message, a
 	tools = append(tools, b.chatlogTools(message)...)
 	tools = append(tools, b.reminderTools(message)...)
 	var stickerCheck func(string) string
+	var stickerFlush func(context.Context, bool) error
 	if agent == nil {
 		var stickerTools []llm.Tool
-		stickerTools, stickerCheck = b.stickerTools(ctx, message)
+		stickerTools, stickerCheck, stickerFlush = b.stickerTools(ctx, message)
 		tools = append(tools, stickerTools...)
 	}
 	var memories []llm.Memory
@@ -435,7 +436,13 @@ func (b *Bot) handleLLMRequest(ctx context.Context, message *telegram.Message, a
 	if agent != nil && !b.agentOutputAllowed(message) {
 		return context.Canceled
 	}
-	return b.sendLLMAnswer(ctx, message, answer)
+	if err := b.sendLLMAnswer(ctx, message, answer); err != nil {
+		return err
+	}
+	if stickerFlush != nil {
+		_ = stickerFlush(ctx, true)
+	}
+	return nil
 }
 
 func (b *Bot) shouldHandleGroupLLM(message *telegram.Message) bool {

@@ -73,13 +73,13 @@ func TestSendStickerToolEndToEndAndCaching(t *testing.T) {
 			b.stickerPacks = store
 
 			msg := &telegram.Message{MessageID: 17, Chat: telegram.Chat{ID: 1, Type: "private"}, Text: "Отправь стикер"}
-			wantReplyID := 17
+			wantReplyID := 16
 			if target == "reply" {
-				wantReplyID = 16
 				msg.ReplyToMessage = &telegram.Message{MessageID: 16, Chat: telegram.Chat{ID: 1}, Text: "Смотри"}
 			}
 
 			requests, getSetCalls, sendStickerCalls, answers := 0, 0, 0, 0
+			var events []string
 			previous := http.DefaultTransport
 			t.Cleanup(func() { http.DefaultTransport = previous })
 			http.DefaultTransport = moderationTransport(func(r *http.Request) (*http.Response, error) {
@@ -133,8 +133,8 @@ func TestSendStickerToolEndToEndAndCaching(t *testing.T) {
 								observations++
 							}
 						}
-						if observations != 1 || sendStickerCalls != 1 {
-							t.Errorf("expected 1 tool observation and 1 sendSticker, got obs=%d sends=%d", observations, sendStickerCalls)
+						if observations != 1 || sendStickerCalls != 0 {
+							t.Errorf("expected 1 tool observation and 0 premature sendSticker calls, got obs=%d sends=%d", observations, sendStickerCalls)
 						}
 						body = `{"choices":[{"message":{"content":"Мяу!"}}]}`
 					}
@@ -143,6 +143,7 @@ func TestSendStickerToolEndToEndAndCaching(t *testing.T) {
 					body = `{"ok":true,"result":{"name":"CuteCats","title":"Cute <inject> Cats","sticker_type":"regular","stickers":[{"file_id":"file-heart","type":"regular","emoji":"❤️"},{"file_id":"file-laugh","type":"regular","emoji":"😂"}]}}`
 				case strings.HasSuffix(r.URL.Path, "/sendSticker"):
 					sendStickerCalls++
+					events = append(events, "sendSticker")
 					var payload struct {
 						ChatID          int64  `json:"chat_id"`
 						Sticker         string `json:"sticker"`
@@ -153,13 +154,20 @@ func TestSendStickerToolEndToEndAndCaching(t *testing.T) {
 					if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 						t.Fatal(err)
 					}
-					if payload.ChatID != 1 || payload.Sticker != "file-heart" || payload.ReplyParameters == nil || payload.ReplyParameters.MessageID != wantReplyID {
+					if payload.ChatID != 1 || payload.Sticker != "file-heart" {
 						t.Errorf("unexpected sendSticker payload: %#v", payload)
+					}
+					if target == "current" && payload.ReplyParameters != nil {
+						t.Errorf("current target sticker sent after text should omit reply_parameters, got %#v", payload.ReplyParameters)
+					}
+					if target == "reply" && (payload.ReplyParameters == nil || payload.ReplyParameters.MessageID != wantReplyID) {
+						t.Errorf("reply target sticker should reply to %d, got %#v", wantReplyID, payload.ReplyParameters)
 					}
 				case strings.HasSuffix(r.URL.Path, "/sendChatAction"):
 					body = `{"ok":true,"result":true}`
 				case strings.HasSuffix(r.URL.Path, "/sendMessage"):
 					answers++
+					events = append(events, "sendMessage")
 				default:
 					t.Errorf("unexpected request: %s", r.URL.Path)
 				}
@@ -175,6 +183,10 @@ func TestSendStickerToolEndToEndAndCaching(t *testing.T) {
 			}
 			if getSetCalls != 1 || sendStickerCalls != 1 || answers != 2 {
 				t.Fatalf("getSet=%d sendSticker=%d answers=%d", getSetCalls, sendStickerCalls, answers)
+			}
+			wantEvents := []string{"sendMessage", "sendSticker", "sendMessage"}
+			if !reflect.DeepEqual(events, wantEvents) {
+				t.Fatalf("event order = %#v, want %#v", events, wantEvents)
 			}
 		})
 	}
@@ -235,7 +247,7 @@ func TestSendStickerMultiBurstAndLimits(t *testing.T) {
 		Chat:           telegram.Chat{ID: 1, Type: "private"},
 		ReplyToMessage: &telegram.Message{MessageID: 19, Chat: telegram.Chat{ID: 1}},
 	}
-	tool, _, ok := b.sendStickerTool(context.Background(), msg, nil)
+	tool, _, flush, ok := b.sendStickerTool(context.Background(), msg, nil)
 	if !ok {
 		t.Fatal("expected send_sticker tool")
 	}
@@ -251,22 +263,29 @@ func TestSendStickerMultiBurstAndLimits(t *testing.T) {
 		t.Fatalf("expected 0 sends after invalid counts, got %d", len(sent))
 	}
 
-	// Burst of 3 distinct stickers: only first has reply_parameters=20.
+	// Burst of 3 distinct stickers queued, then 2 more (total 5).
 	res, err := tool.Execute(context.Background(), map[string]string{"pack": "CatsPack", "count": "3"})
-	if err != nil || !strings.Contains(res, "Sent 3 stickers") || !strings.Contains(res, "3/5") {
+	if err != nil || !strings.Contains(res, "Queued 3 stickers") || !strings.Contains(res, "3/5") {
 		t.Fatalf("unexpected burst result: %q %v", res, err)
 	}
-	if len(sent) != 3 || sent[0].replyTo != 20 || sent[1].replyTo != 0 || sent[2].replyTo != 0 {
-		t.Fatalf("unexpected burst sends: %#v", sent)
-	}
-
-	// Second call asking for 4 should clamp to remaining 2 (total 5) and prefer unused stickers.
 	res, err = tool.Execute(context.Background(), map[string]string{"pack": "CatsPack", "count": "4", "target": "reply"})
-	if err != nil || !strings.Contains(res, "Sent 2 stickers") || !strings.Contains(res, "5/5") {
+	if err != nil || !strings.Contains(res, "Queued 2 stickers") || !strings.Contains(res, "5/5") {
 		t.Fatalf("unexpected clamped result: %q %v", res, err)
 	}
-	if len(sent) != 5 || sent[3].replyTo != 19 || sent[4].replyTo != 0 {
-		t.Fatalf("unexpected second burst sends: %#v", sent)
+	// 6th sticker in same turn is rejected with limit_reached before flush.
+	res, err = tool.Execute(context.Background(), map[string]string{"pack": "CatsPack"})
+	if err != nil || !strings.Contains(res, "limit of 5") {
+		t.Fatalf("expected limit_reached, got res=%q err=%v", res, err)
+	}
+	if len(sent) != 0 {
+		t.Fatalf("stickers should not be sent before flush, got %d", len(sent))
+	}
+
+	if err := flush(context.Background(), false); err != nil {
+		t.Fatalf("flush failed: %v", err)
+	}
+	if len(sent) != 5 || sent[0].replyTo != 20 || sent[1].replyTo != 0 || sent[2].replyTo != 0 || sent[3].replyTo != 19 || sent[4].replyTo != 0 {
+		t.Fatalf("unexpected flushed sends: %#v", sent)
 	}
 	seen := make(map[string]bool)
 	for _, item := range sent {
@@ -275,27 +294,23 @@ func TestSendStickerMultiBurstAndLimits(t *testing.T) {
 		}
 		seen[item.sticker] = true
 	}
-
-	// 6th sticker in same turn is rejected with limit_reached.
-	res, err = tool.Execute(context.Background(), map[string]string{"pack": "CatsPack"})
-	if err != nil || !strings.Contains(res, "limit of 5") || len(sent) != 5 {
-		t.Fatalf("expected limit_reached, got res=%q sends=%d err=%v", res, len(sent), err)
+	// Second flush is a no-op.
+	if err := flush(context.Background(), false); err != nil || len(sent) != 5 {
+		t.Fatalf("second flush sent duplicates: len=%d err=%v", len(sent), err)
 	}
 
-	// Partial failure mid-burst stops further sends in that turn.
+	// Partial failure mid-burst during flush stops further sends.
 	sent = nil
 	failOnSend = 2
-	tool2, _, ok := b.sendStickerTool(context.Background(), msg, nil)
+	tool2, _, flush2, ok := b.sendStickerTool(context.Background(), msg, nil)
 	if !ok {
 		t.Fatal("expected second send_sticker tool")
 	}
-	res, err = tool2.Execute(context.Background(), map[string]string{"pack": "CatsPack", "count": "3"})
-	if err != nil || !strings.Contains(res, "Sent 1 stickers") || !strings.Contains(res, "then sending failed") {
-		t.Fatalf("expected partial failure observation, got %q %v", res, err)
+	if _, err := tool2.Execute(context.Background(), map[string]string{"pack": "CatsPack", "count": "3"}); err != nil {
+		t.Fatal(err)
 	}
-	res, err = tool2.Execute(context.Background(), map[string]string{"pack": "CatsPack"})
-	if err != nil || !strings.Contains(res, "already attempted") || len(sent) != 1 {
-		t.Fatalf("expected already_attempted after partial failure, got res=%q sends=%d err=%v", res, len(sent), err)
+	if err := flush2(context.Background(), false); err == nil || len(sent) != 1 {
+		t.Fatalf("expected mid-burst error with 1 sent, got len=%d err=%v", len(sent), err)
 	}
 }
 
@@ -341,7 +356,7 @@ func TestSendStickerToolEdgeCasesAndAgentExclusion(t *testing.T) {
 			Chat:      telegram.Chat{ID: 999},
 		},
 	}
-	tools, _ := b.stickerTools(context.Background(), msg)
+	tools, _, flush := b.stickerTools(context.Background(), msg)
 	if len(tools) != 1 {
 		t.Fatalf("expected 1 sticker tool, got %d", len(tools))
 	}
@@ -355,22 +370,54 @@ func TestSendStickerToolEdgeCasesAndAgentExclusion(t *testing.T) {
 	if err != nil || !strings.Contains(res, "😺") {
 		t.Fatalf("no_match did not list available emojis: %q %v", res, err)
 	}
-	if sendCalls != 0 {
-		t.Fatalf("expected 0 sends after validation errors, got %d", sendCalls)
+	if err := flush(context.Background(), false); err != nil || sendCalls != 0 {
+		t.Fatalf("expected 0 sends after validation errors, got %d err=%v", sendCalls, err)
 	}
 
-	// API failure is recorded so subsequent call does not retry sending.
+	// API failure during flush returns error.
 	failSend = true
 	res, err = tool.Execute(context.Background(), map[string]string{"pack": "CuteCats", "emoji": "😺"})
-	if err != nil || !strings.Contains(res, "could not be sent") {
-		t.Fatalf("expected failure observation, got %q %v", res, err)
+	if err != nil || !strings.Contains(res, "queued") {
+		t.Fatalf("expected queued observation, got %q %v", res, err)
 	}
-	res, err = tool.Execute(context.Background(), map[string]string{"pack": "CuteCats", "emoji": "😺"})
-	if err != nil || !strings.Contains(res, "already attempted") {
-		t.Fatalf("expected already_attempted after failed send, got %q %v", res, err)
+	if err := flush(context.Background(), false); err == nil || sendCalls != 1 {
+		t.Fatalf("expected flush failure after 1 attempt, got sends=%d err=%v", sendCalls, err)
 	}
-	if sendCalls != 1 {
-		t.Fatalf("expected exactly 1 send attempt, got %d", sendCalls)
+
+	// If LLM fails after queueing a sticker, handleLLM must NOT flush it.
+	b3 := concurrentTestBot()
+	b3.cfg.LLMStickerPacks = []string{"CuteCats"}
+	sendCalls = 0
+	llmStep := 0
+	http.DefaultTransport = moderationTransport(func(r *http.Request) (*http.Response, error) {
+		switch {
+		case r.URL.Hostname() == "llm.test":
+			llmStep++
+			if llmStep == 1 {
+				call := map[string]any{"id": "stk-fail", "type": "function", "function": map[string]any{"name": "send_sticker", "arguments": `{"pack":"CuteCats","emoji":"😺"}`}}
+				encoded, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"tool_calls": []any{call}}}}})
+				return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(string(encoded)))}, nil
+			}
+			return &http.Response{StatusCode: 500, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"error":{"message":"boom"}}`))}, nil
+		case strings.HasSuffix(r.URL.Path, "/getStickerSet"):
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true,"result":{"name":"CuteCats","title":"Cute Cats","sticker_type":"regular","stickers":[{"file_id":"file-cat","type":"regular","emoji":"😺"}]}}`))}, nil
+		case strings.HasSuffix(r.URL.Path, "/sendSticker"):
+			sendCalls++
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true,"result":{"message_id":55}}`))}, nil
+		case strings.HasSuffix(r.URL.Path, "/sendChatAction"):
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true,"result":true}`))}, nil
+		case strings.HasSuffix(r.URL.Path, "/sendMessage"):
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true,"result":{"message_id":88}}`))}, nil
+		default:
+			t.Fatalf("unexpected request: %s", r.URL.Path)
+			return nil, nil
+		}
+	})
+	if err := b3.handleLLM(context.Background(), &telegram.Message{MessageID: 9, Chat: telegram.Chat{ID: 1, Type: "private"}, Text: "скинь стикер"}); err != nil {
+		t.Fatal(err)
+	}
+	if sendCalls != 0 {
+		t.Fatalf("queued sticker was sent despite LLM error: %d", sendCalls)
 	}
 
 	// Verify /agent mode excludes both send_sticker and manage_sticker_packs.
@@ -462,7 +509,7 @@ func TestManageStickerPacksToolPermissionsAndFlow(t *testing.T) {
 
 	ctx := context.Background()
 	nonAdminMsg := &telegram.Message{MessageID: 10, Chat: telegram.Chat{ID: -100, Type: "supergroup"}, From: &telegram.User{ID: 2}}
-	nonAdminTools, _ := b.stickerTools(ctx, nonAdminMsg)
+	nonAdminTools, _, _ := b.stickerTools(ctx, nonAdminMsg)
 	var nonAdminTool llm.Tool
 	for _, tool := range nonAdminTools {
 		if tool.Name == "manage_sticker_packs" {
@@ -536,6 +583,7 @@ func TestUngroundedStickerClaimTriggersRetryAndDeliversSticker(t *testing.T) {
 			b := concurrentTestBot()
 			b.cfg.LLMStickerPacks = []string{"CuteCats"}
 			requests, sends, answers := 0, 0, 0
+			var events []string
 			previous := http.DefaultTransport
 			t.Cleanup(func() { http.DefaultTransport = previous })
 			http.DefaultTransport = moderationTransport(func(r *http.Request) (*http.Response, error) {
@@ -579,10 +627,12 @@ func TestUngroundedStickerClaimTriggersRetryAndDeliversSticker(t *testing.T) {
 					body = `{"ok":true,"result":{"name":"CuteCats","title":"Cute Cats","sticker_type":"regular","stickers":[{"file_id":"cat-1","type":"regular","emoji":"😺"}]}}`
 				case strings.HasSuffix(r.URL.Path, "/sendSticker"):
 					sends++
+					events = append(events, "sendSticker")
 				case strings.HasSuffix(r.URL.Path, "/sendChatAction"):
 					body = `{"ok":true,"result":true}`
 				case strings.HasSuffix(r.URL.Path, "/sendMessage"):
 					answers++
+					events = append(events, "sendMessage")
 				default:
 					t.Errorf("unexpected request: %s", r.URL.Path)
 				}
@@ -595,6 +645,9 @@ func TestUngroundedStickerClaimTriggersRetryAndDeliversSticker(t *testing.T) {
 			}
 			if requests != 3 || sends != 1 || answers != 1 {
 				t.Fatalf("unexpected counts: requests=%d sends=%d answers=%d", requests, sends, answers)
+			}
+			if !reflect.DeepEqual(events, []string{"sendMessage", "sendSticker"}) {
+				t.Fatalf("event order = %#v, want [sendMessage sendSticker]", events)
 			}
 		})
 	}
@@ -646,7 +699,7 @@ func TestStickerGuardDoesNotTriggerOnNormalOrHonestRepliesOrPackManagement(t *te
 
 	// Verify pack matching by title, URL, and float count (2.0).
 	msg := &telegram.Message{MessageID: 1, Chat: telegram.Chat{ID: 1, Type: "private"}, Text: "скинь стикер"}
-	tools, check := b.stickerTools(context.Background(), msg)
+	tools, check, flush := b.stickerTools(context.Background(), msg)
 	var sendTool, manageTool llm.Tool
 	for _, tl := range tools {
 		switch tl.Name {
@@ -661,18 +714,18 @@ func TestStickerGuardDoesNotTriggerOnNormalOrHonestRepliesOrPackManagement(t *te
 	}
 	if res, err := sendTool.Execute(context.Background(), map[string]string{
 		"pack": "Cute Cats", "count": "2.0",
-	}); err != nil || !strings.Contains(res, "CuteCats") && !strings.Contains(res, "Sticker") {
+	}); err != nil || (!strings.Contains(res, "CuteCats") && !strings.Contains(res, "Sticker") && !strings.Contains(res, "queued")) {
 		t.Fatalf("title pack match failed: %q %v", res, err)
 	}
-	if sends != 1 {
-		t.Fatalf("expected 1 send, got %d", sends)
+	if err := flush(context.Background(), false); err != nil || sends != 1 {
+		t.Fatalf("expected 1 send on flush, got %d err=%v", sends, err)
 	}
 	if check("Держи стикер!") != "" {
 		t.Fatal("expected check to allow answer after sticker was sent")
 	}
 
 	// Verify manage_sticker_packs suppresses check in a separate turn.
-	tools2, check2 := b.stickerTools(context.Background(), msg)
+	tools2, check2, _ := b.stickerTools(context.Background(), msg)
 	for _, tl := range tools2 {
 		if tl.Name == "manage_sticker_packs" {
 			manageTool = tl

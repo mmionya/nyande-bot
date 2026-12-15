@@ -29,9 +29,17 @@ type loadedStickerSet struct {
 	stickers []telegram.Sticker
 }
 
-func (b *Bot) stickerTools(ctx context.Context, message *telegram.Message) ([]llm.Tool, func(string) string) {
+type queuedSticker struct {
+	fileID    string
+	emoji     string
+	target    string
+	packLabel string
+	replyTo   int
+}
+
+func (b *Bot) stickerTools(ctx context.Context, message *telegram.Message) ([]llm.Tool, func(string) string, func(context.Context, bool) error) {
 	if b == nil || message == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	var managePackUsed atomic.Bool
 	var tools []llm.Tool
@@ -39,17 +47,19 @@ func (b *Bot) stickerTools(ctx context.Context, message *telegram.Message) ([]ll
 		tools = append(tools, b.manageStickerPacksToolWithFlag(message, &managePackUsed))
 	}
 	var checkAnswer func(string) string
-	if sendTool, check, ok := b.sendStickerTool(ctx, message, &managePackUsed); ok {
+	var flush func(context.Context, bool) error
+	if sendTool, check, flushFn, ok := b.sendStickerTool(ctx, message, &managePackUsed); ok {
 		tools = append(tools, sendTool)
 		checkAnswer = check
+		flush = flushFn
 	}
-	return tools, checkAnswer
+	return tools, checkAnswer, flush
 }
 
-func (b *Bot) sendStickerTool(ctx context.Context, message *telegram.Message, managePackUsed *atomic.Bool) (llm.Tool, func(string) string, bool) {
+func (b *Bot) sendStickerTool(ctx context.Context, message *telegram.Message, managePackUsed *atomic.Bool) (llm.Tool, func(string) string, func(context.Context, bool) error, bool) {
 	packNames := b.effectiveStickerPacks(message.Chat.ID)
 	if len(packNames) == 0 {
-		return llm.Tool{}, nil, false
+		return llm.Tool{}, nil, nil, false
 	}
 	fetchCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -78,7 +88,7 @@ func (b *Bot) sendStickerTool(ctx context.Context, message *telegram.Message, ma
 		canonicalNames = append(canonicalNames, canonical)
 	}
 	if len(loaded) == 0 {
-		return llm.Tool{}, nil, false
+		return llm.Tool{}, nil, nil, false
 	}
 
 	catalog := formatStickerCatalog(loaded)
@@ -90,29 +100,60 @@ func (b *Bot) sendStickerTool(ctx context.Context, message *telegram.Message, ma
 	}
 
 	var mu sync.Mutex
-	sentCount := 0
-	sentFileIDs := make(map[string]struct{})
-	sendFailed := false
-	failedOutcome := ""
+	queuedCount := 0
+	queuedFileIDs := make(map[string]struct{})
+	var pending []queuedSticker
+
+	logOutcome := func(status string, sentInCall int, pack string) {
+		log.Printf(resources.Get("telegram.log.send_sticker_outcome"), chatID, status, sentInCall, pack)
+	}
 
 	checkAnswer := func(answer string) string {
 		if managePackUsed != nil && managePackUsed.Load() {
 			return ""
 		}
 		mu.Lock()
-		sent := sentCount
-		failed := sendFailed
+		queued := queuedCount
 		mu.Unlock()
-		if sent > 0 {
+		if queued > 0 {
 			return ""
 		}
 		if !shouldRetryUnconfirmedStickerAnswer(message.ContentText(), answer) {
 			return ""
 		}
-		if failed {
-			return resources.Get("tool.send_sticker.retry_after_failure")
-		}
 		return resources.Get("tool.send_sticker.retry_uncalled")
+	}
+
+	flush := func(flushCtx context.Context, afterText bool) error {
+		mu.Lock()
+		items := pending
+		pending = nil
+		mu.Unlock()
+		if len(items) == 0 {
+			return nil
+		}
+		for idx, item := range items {
+			if err := flushCtx.Err(); err != nil {
+				return err
+			}
+			replyTo := item.replyTo
+			if afterText && item.target == "current" {
+				replyTo = 0
+			}
+			sendCtx, cancel := context.WithTimeout(flushCtx, 10*time.Second)
+			_, err := b.telegram.SendSticker(sendCtx, chatID, item.fileID, replyTo)
+			cancel()
+			if err != nil {
+				if idx > 0 {
+					logOutcome("partial_failed", idx, item.packLabel)
+				} else {
+					logOutcome("failed", 0, item.packLabel)
+				}
+				return err
+			}
+		}
+		logOutcome("sent", len(items), items[len(items)-1].packLabel)
+		return nil
 	}
 
 	tool := llm.Tool{
@@ -148,9 +189,6 @@ func (b *Bot) sendStickerTool(ctx context.Context, message *telegram.Message, ma
 			},
 		},
 		Execute: func(ctx context.Context, args map[string]string) (string, error) {
-			logOutcome := func(status string, sentInCall int, pack string) {
-				log.Printf(resources.Get("telegram.log.send_sticker_outcome"), chatID, status, sentInCall, pack)
-			}
 			for key := range args {
 				if key != "pack" && key != "emoji" && key != "count" && key != "target" {
 					logOutcome("invalid_arg", 0, "")
@@ -207,17 +245,13 @@ func (b *Bot) sendStickerTool(ctx context.Context, message *telegram.Message, ma
 
 			mu.Lock()
 			defer mu.Unlock()
-			if sendFailed {
-				logOutcome("already_failed", 0, packArg)
-				return resources.Format("tool.send_sticker.already_attempted", map[string]any{"outcome": failedOutcome}), nil
-			}
-			remaining := maxStickersPerRequest - sentCount
+			remaining := maxStickersPerRequest - queuedCount
 			if remaining <= 0 {
 				logOutcome("limit_reached", 0, packArg)
 				return resources.Format("tool.send_sticker.limit_reached", map[string]any{"limit": maxStickersPerRequest}), nil
 			}
 			desired := min(count, remaining)
-			picked := pickDistinctStickers(candidates, sentFileIDs, desired)
+			picked := pickDistinctStickers(candidates, queuedFileIDs, desired)
 			targetID := messageID
 			if target == "reply" {
 				targetID = replyID
@@ -227,63 +261,50 @@ func (b *Bot) sendStickerTool(ctx context.Context, message *telegram.Message, ma
 			if chosenSet != nil {
 				packLabel = chosenSet.name
 			}
-			sentLabels := make([]string, 0, len(picked))
+			queuedLabels := make([]string, 0, len(picked))
 			for idx, chosen := range picked {
 				if err := ctx.Err(); err != nil {
 					return "", err
 				}
 				replyTo := 0
-				if sentCount == 0 || (target == "reply" && idx == 0) {
+				if queuedCount == 0 || (target == "reply" && idx == 0) {
 					replyTo = targetID
 				}
-				sendCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-				_, err := b.telegram.SendSticker(sendCtx, chatID, chosen.FileID, replyTo)
-				cancel()
-				if err != nil {
-					sendFailed = true
-					if len(sentLabels) > 0 {
-						logOutcome("partial_failed", len(sentLabels), packLabel)
-						failedOutcome = resources.Format("tool.send_sticker.partial_failed", map[string]any{
-							"sent":   len(sentLabels),
-							"emojis": strings.Join(sentLabels, " "),
-							"total":  sentCount,
-							"limit":  maxStickersPerRequest,
-							"error":  err.Error(),
-						})
-					} else {
-						logOutcome("failed", 0, packLabel)
-						failedOutcome = resources.Format("tool.send_sticker.failed", map[string]any{"error": err.Error()})
-					}
-					return failedOutcome, nil
-				}
-				sentCount++
-				sentFileIDs[chosen.FileID] = struct{}{}
 				emojiLabel := chosen.Emoji
 				if emojiLabel == "" {
 					emojiLabel = "-"
 				}
-				sentLabels = append(sentLabels, emojiLabel)
+				pending = append(pending, queuedSticker{
+					fileID:    chosen.FileID,
+					emoji:     emojiLabel,
+					target:    target,
+					packLabel: packLabel,
+					replyTo:   replyTo,
+				})
+				queuedCount++
+				queuedFileIDs[chosen.FileID] = struct{}{}
+				queuedLabels = append(queuedLabels, emojiLabel)
 			}
 
-			logOutcome("sent", len(sentLabels), packLabel)
-			if len(sentLabels) == 1 {
+			logOutcome("queued", len(queuedLabels), packLabel)
+			if len(queuedLabels) == 1 {
 				return resources.Format("tool.send_sticker.sent", map[string]any{
-					"emoji":  sentLabels[0],
+					"emoji":  queuedLabels[0],
 					"target": target,
-					"total":  sentCount,
+					"total":  queuedCount,
 					"limit":  maxStickersPerRequest,
 				}), nil
 			}
 			return resources.Format("tool.send_sticker.sent_many", map[string]any{
-				"count":  len(sentLabels),
-				"emojis": strings.Join(sentLabels, " "),
+				"count":  len(queuedLabels),
+				"emojis": strings.Join(queuedLabels, " "),
 				"target": target,
-				"total":  sentCount,
+				"total":  queuedCount,
 				"limit":  maxStickersPerRequest,
 			}), nil
 		},
 	}
-	return tool, checkAnswer, true
+	return tool, checkAnswer, flush, true
 }
 
 func (b *Bot) manageStickerPacksTool(message *telegram.Message) llm.Tool {
