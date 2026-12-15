@@ -21,7 +21,18 @@ func TestYouTubeDownloadErrorMessages(t *testing.T) {
 		{short, "ERROR: Unable to download webpage: HTTP Error 429: Too Many Requests", "downloader.error.youtube_rate_limit"},
 		{short, "ERROR: unable to download video data: HTTP Error 403: Forbidden", "downloader.error.youtube_forbidden"},
 		{short, "WARNING: private video\nERROR: unknown failure", "downloader.error.generic"},
+		{short, "ERROR: [youtube] abc: Video is age-restricted; confirm your age to watch", "downloader.error.youtube_verification"},
+		{short, "ERROR: [youtube] abc: The uploader has not made this video available in your country", "downloader.error.youtube_unavailable"},
+		{short, "ERROR: [youtube] abc: Join this channel to get access to members-only content", "downloader.error.youtube_unavailable"},
+		{short, "ERROR: [youtube] abc: Premieres in 12 hours", "downloader.error.youtube_unavailable"},
+		{short, "ERROR: [youtube] abc: Video unavailable\nERROR: unknown follow-up", "downloader.error.youtube_unavailable"},
 		{"https://example.com/item.mp4", "ERROR: Requested format is not available.", "downloader.error.generic"},
+		{"https://reddit.com/r/memes/comments/1ra3n29/test/", "WARNING: [Reddit] Session request failed: HTTP Error 403: Blocked\nERROR: [Reddit] 1ra3n29: Account authentication is required.", "downloader.error.auth_required"},
+		{short, "Traceback (most recent call last):\n  File \"/usr/local/bin/yt-dlp\", line 5, in <module>\nModuleNotFoundError: No module named 'yt_dlp'", "downloader.error.downloader_internal"},
+		{"https://x.com/user/status/123", "FxTwitter HTTP 403", "downloader.error.forbidden"},
+		{"https://www.instagram.com/p/abc/", "instagram download failed: yt-dlp failed: exit status 1: ERROR: HTTP Error 429: Too Many Requests", "downloader.error.rate_limit"},
+		{"https://www.instagram.com/p/abc/", "instagram download failed: yt-dlp failed: exit status 1: ERROR: unknown error", "downloader.error.instagram_failed"},
+		{"https://www.tiktok.com/@u/video/1", "TikWM returned no downloadable media", "downloader.error.no_media"},
 	} {
 		t.Run(test.diagnostic, func(t *testing.T) {
 			err := errors.New("yt-dlp failed: exit status 1: " + test.diagnostic + " (sensitive details)")

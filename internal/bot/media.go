@@ -166,6 +166,25 @@ func (b *Bot) sendDownloadedMedia(ctx context.Context, message *telegram.Message
 	return sent, nil
 }
 
+func downloadErrorDiagnostic(full string) string {
+	var errorLines []string
+	var nonWarningLines []string
+	for _, rawLine := range strings.Split(full, "\n") {
+		trimmed := strings.TrimSpace(rawLine)
+		if strings.HasPrefix(trimmed, "warning:") {
+			continue
+		}
+		if idx := strings.Index(trimmed, "error: "); idx >= 0 {
+			errorLines = append(errorLines, trimmed[idx+len("error: "):])
+		}
+		nonWarningLines = append(nonWarningLines, trimmed)
+	}
+	if len(errorLines) > 0 {
+		return strings.Join(errorLines, "\n")
+	}
+	return strings.Join(nonWarningLines, "\n")
+}
+
 func humanDownloadError(rawURL string, err error) string {
 	if message := downloader.VideoCompressionMessage(err); message != "" {
 		return message
@@ -173,17 +192,40 @@ func humanDownloadError(rawURL string, err error) string {
 	if message := downloader.YouTubeErrorMessage(rawURL, err); message != "" {
 		return message
 	}
-	text := strings.ToLower(err.Error())
+	full := strings.ToLower(err.Error())
+	diag := downloadErrorDiagnostic(full)
+	containsAny := func(haystack string, needles ...string) bool {
+		for _, needle := range needles {
+			if strings.Contains(haystack, needle) {
+				return true
+			}
+		}
+		return false
+	}
 	switch {
-	case strings.Contains(text, "too large") || strings.Contains(text, "exceeds"):
+	case containsAny(full, "too large", "exceeds"):
 		return resources.Get("downloader.error.too_large")
-	case strings.Contains(text, "apify_token") || strings.Contains(text, "apify token"):
+	case containsAny(full, "apify_token", "apify token"):
 		return resources.Get("downloader.error.apify_missing")
-	case strings.Contains(text, "404") || strings.Contains(text, "not found"):
-		return resources.Get("downloader.error.not_found")
-	case strings.Contains(text, "timeout") || strings.Contains(text, "deadline"):
+	case containsAny(full, "traceback (most recent call last)", "modulenotfounderror", "executable file not found"):
+		return resources.Get("downloader.error.downloader_internal")
+	case containsAny(diag, "timeout", "deadline", "timed out"):
 		return resources.Get("downloader.error.timeout")
-	case strings.Contains(text, "instagram download failed"):
+	case containsAny(diag, "http error 429", "http 429", "too many requests", "rate-limited", "rate limit"):
+		return resources.Get("downloader.error.rate_limit")
+	case containsAny(diag, "account authentication is required", "login required", "sign in to",
+		"requires authentication", "private post", "private account", "protected tweet",
+		"age-restricted", "only available for registered users"):
+		return resources.Get("downloader.error.auth_required")
+	case containsAny(diag, "http error 403", "http 403", "403: forbidden", "403: blocked", "access denied"):
+		return resources.Get("downloader.error.forbidden")
+	case containsAny(diag, "404", "not found", "has been deleted", "has been removed", "does not exist"):
+		return resources.Get("downloader.error.not_found")
+	case containsAny(diag, "returned no media", "no downloadable media", "no valid media urls",
+		"no trusted media", "no public pin data", "no public note data", "no public video url",
+		"produced no supported media", "unsupported photo format"):
+		return resources.Get("downloader.error.no_media")
+	case strings.Contains(full, "instagram download failed"):
 		return resources.Get("downloader.error.instagram_failed")
 	default:
 		return resources.Get("downloader.error.generic")

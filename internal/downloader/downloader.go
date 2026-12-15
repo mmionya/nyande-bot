@@ -171,34 +171,60 @@ func IsYouTube(value *url.URL) bool {
 	return hostMatches(value.Hostname(), "youtube.com", "youtu.be", "youtube-nocookie.com")
 }
 
+func extractErrorLines(text string) []string {
+	var lines []string
+	for _, rawLine := range strings.Split(strings.ToLower(text), "\n") {
+		trimmed := strings.TrimSpace(rawLine)
+		if strings.HasPrefix(trimmed, "warning:") {
+			continue
+		}
+		if idx := strings.Index(trimmed, "error: "); idx >= 0 {
+			lines = append(lines, trimmed[idx+len("error: "):])
+		}
+	}
+	return lines
+}
+
 // YouTubeErrorMessage translates known yt-dlp failures for display in chat.
 func YouTubeErrorMessage(rawURL string, err error) string {
 	value, parseErr := normalizedURL(rawURL)
 	if parseErr != nil || !IsYouTube(value) || err == nil {
 		return ""
 	}
-	text := strings.ToLower(err.Error())
-	index := strings.LastIndex(text, "error: ")
-	if index < 0 {
-		return ""
+	diagnostics := extractErrorLines(err.Error())
+	for i := len(diagnostics) - 1; i >= 0; i-- {
+		diagnostic := diagnostics[i]
+		switch {
+		case strings.Contains(diagnostic, "too many requests"), strings.Contains(diagnostic, "http error 429"),
+			strings.Contains(diagnostic, "rate-limited"), strings.Contains(diagnostic, "rate limit"):
+			return resources.Get("downloader.error.youtube_rate_limit")
+		case strings.Contains(diagnostic, "private video"), strings.Contains(diagnostic, "video is private"),
+			strings.Contains(diagnostic, "video unavailable"), strings.Contains(diagnostic, "video is unavailable"),
+			strings.Contains(diagnostic, "this video is not available"),
+			strings.Contains(diagnostic, "video has been removed"),
+			strings.Contains(diagnostic, "account associated with this video has been terminated"),
+			strings.Contains(diagnostic, "members-only"), strings.Contains(diagnostic, "join this channel"),
+			strings.Contains(diagnostic, "premieres in"), strings.Contains(diagnostic, "live event will begin"),
+			strings.Contains(diagnostic, "not made this video available in your country"),
+			strings.Contains(diagnostic, "blocked it in your country"),
+			strings.Contains(diagnostic, "copyright claim"), strings.Contains(diagnostic, "copyright strike"):
+			return resources.Get("downloader.error.youtube_unavailable")
+		case strings.Contains(diagnostic, "sign in to confirm"), strings.Contains(diagnostic, "sign in to verify"),
+			strings.Contains(diagnostic, "confirm your age"), strings.Contains(diagnostic, "age-restricted"),
+			strings.Contains(diagnostic, "inappropriate for some users"),
+			strings.Contains(diagnostic, "account authentication is required"),
+			strings.Contains(diagnostic, "login required"), strings.Contains(diagnostic, "use --cookies"):
+			return resources.Get("downloader.error.youtube_verification")
+		case strings.Contains(diagnostic, "requested format is not available"),
+			strings.Contains(diagnostic, "no video formats found"),
+			strings.Contains(diagnostic, "only images are available"):
+			return resources.Get("downloader.error.youtube_format")
+		case strings.Contains(diagnostic, "http error 403"), strings.Contains(diagnostic, "403: forbidden"),
+			strings.Contains(diagnostic, "forbidden"):
+			return resources.Get("downloader.error.youtube_forbidden")
+		}
 	}
-	diagnostic, _, _ := strings.Cut(text[index+len("error: "):], "\n")
-	switch {
-	case strings.Contains(diagnostic, "too many requests"), strings.Contains(diagnostic, "http error 429"), strings.Contains(diagnostic, "rate-limited"):
-		return resources.Get("downloader.error.youtube_rate_limit")
-	case strings.Contains(diagnostic, "private video"), strings.Contains(diagnostic, "video is private"),
-		strings.Contains(diagnostic, "video unavailable"), strings.Contains(diagnostic, "video is unavailable"),
-		strings.Contains(diagnostic, "video has been removed"):
-		return resources.Get("downloader.error.youtube_unavailable")
-	case strings.Contains(diagnostic, "sign in to confirm"), strings.Contains(diagnostic, "sign in to verify"):
-		return resources.Get("downloader.error.youtube_verification")
-	case strings.Contains(diagnostic, "requested format is not available"), strings.Contains(diagnostic, "no video formats found"):
-		return resources.Get("downloader.error.youtube_format")
-	case strings.Contains(diagnostic, "http error 403"):
-		return resources.Get("downloader.error.youtube_forbidden")
-	default:
-		return ""
-	}
+	return ""
 }
 
 func normalizedURL(raw string) (*url.URL, error) {
