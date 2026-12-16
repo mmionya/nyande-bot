@@ -7,8 +7,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
+
+	"github.com/mmionya/nyande-bot/resources"
 )
 
 var (
@@ -127,4 +130,157 @@ func (c *Client) fetchLoadedModel(ctx context.Context, baseURL, apiKey string) (
 		return first, nil
 	}
 	return "", ErrNoModelLoaded
+}
+
+func rpToolsPrompt(tools []map[string]any) string {
+	var prompt strings.Builder
+	prompt.WriteString(resources.Get("llm.prompt.application_tools_heading"))
+
+	hasWebSearch := false
+	hasSendSticker := false
+	firstStickerPack := ""
+
+	for _, tool := range tools {
+		if tool["type"] != "function" {
+			continue
+		}
+		fn, ok := tool["function"].(map[string]any)
+		if !ok {
+			continue
+		}
+		name, _ := fn["name"].(string)
+		name = strings.TrimSpace(name)
+		if name == "" {
+			continue
+		}
+		desc, _ := fn["description"].(string)
+		params, _ := fn["parameters"].(map[string]any)
+
+		if name == "web_search" {
+			hasWebSearch = true
+		}
+		if name == "send_sticker" {
+			hasSendSticker = true
+			firstStickerPack = firstEnumValue(params, "pack")
+		}
+
+		prompt.WriteString("- ")
+		prompt.WriteString(name)
+		prompt.WriteByte('(')
+		prompt.WriteString(formatRPParams(params))
+		prompt.WriteString("): ")
+		prompt.WriteString(strings.TrimSpace(desc))
+		prompt.WriteByte('\n')
+	}
+
+	prompt.WriteString(resources.Get("llm.prompt.rp_tools_instruction"))
+	if hasWebSearch {
+		prompt.WriteString("Example: <tool_call>{\"name\":\"web_search\",\"arguments\":{\"query\":\"weather in Astana today\"}}</tool_call>\n")
+	}
+	if hasSendSticker {
+		if firstStickerPack != "" {
+			payload, _ := json.Marshal(map[string]any{
+				"name":      "send_sticker",
+				"arguments": map[string]string{"pack": firstStickerPack, "emoji": "😺"},
+			})
+			prompt.WriteString("Example: <tool_call>")
+			prompt.Write(payload)
+			prompt.WriteString("</tool_call>\n")
+		} else {
+			prompt.WriteString("Example: <tool_call>{\"name\":\"send_sticker\",\"arguments\":{\"emoji\":\"😺\"}}</tool_call>\n")
+		}
+	}
+	return prompt.String()
+}
+
+func formatRPParams(params map[string]any) string {
+	props, ok := params["properties"].(map[string]any)
+	if !ok || len(props) == 0 {
+		return ""
+	}
+	required := map[string]bool{}
+	for _, key := range asStringSlice(params["required"]) {
+		required[key] = true
+	}
+	keys := make([]string, 0, len(props))
+	for k := range props {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	parts := make([]string, 0, len(keys))
+	for _, key := range keys {
+		marker := "?"
+		if required[key] {
+			marker = "*"
+		}
+		parts = append(parts, key+marker+": "+formatRPParamType(props[key]))
+	}
+	return strings.Join(parts, ", ")
+}
+
+func formatRPParamType(schema any) string {
+	var typeName string
+	var enumValues []string
+	switch m := schema.(type) {
+	case map[string]any:
+		typeName, _ = m["type"].(string)
+		enumValues = asStringSlice(m["enum"])
+	case map[string]string:
+		typeName = m["type"]
+	}
+	if len(enumValues) > 0 {
+		limit := len(enumValues)
+		truncated := false
+		if limit > 6 {
+			limit = 6
+			truncated = true
+		}
+		quoted := make([]string, 0, limit)
+		for _, v := range enumValues[:limit] {
+			quoted = append(quoted, `"`+v+`"`)
+		}
+		joined := strings.Join(quoted, "|")
+		if truncated {
+			joined += "|..."
+		}
+		return joined
+	}
+	if strings.TrimSpace(typeName) != "" {
+		return strings.TrimSpace(typeName)
+	}
+	return "any"
+}
+
+func firstEnumValue(params map[string]any, key string) string {
+	props, ok := params["properties"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	prop, ok := props[key].(map[string]any)
+	if !ok {
+		return ""
+	}
+	vals := asStringSlice(prop["enum"])
+	if len(vals) == 0 {
+		return ""
+	}
+	return vals[0]
+}
+
+func asStringSlice(v any) []string {
+	switch s := v.(type) {
+	case []string:
+		return s
+	case []any:
+		out := make([]string, 0, len(s))
+		for _, item := range s {
+			if str, ok := item.(string); ok {
+				out = append(out, str)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
 }

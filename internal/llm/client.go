@@ -283,7 +283,10 @@ func (c *Client) Ask(ctx context.Context, request Request) (string, error) {
 			systemPrompt += resources.Get("llm.prompt.web_search_no_links")
 		}
 	}
-	if len(request.Tools) > 0 {
+	tools := c.requestToolsForEndpoint(ep, request.Tools...)
+	if ep.override && len(tools) > 0 {
+		systemPrompt += rpToolsPrompt(tools)
+	} else if len(request.Tools) > 0 {
 		systemPrompt += applicationToolsPrompt(request.Tools)
 	}
 	if len(request.Memories) > 0 {
@@ -323,7 +326,6 @@ func (c *Client) Ask(ctx context.Context, request Request) (string, error) {
 		}
 	}
 
-	tools := c.requestToolsForEndpoint(ep, request.Tools...)
 	var response completionResponse
 	searchCache := map[string]string{}
 	run := newAgentRun(request.Agent)
@@ -945,7 +947,8 @@ func decodeArguments(raw any) map[string]string {
 
 var (
 	completeToolPattern = regexp.MustCompile(`(?is)<tool_call>.*?</tool_call>`)
-	jsonToolPattern     = regexp.MustCompile(`(?is)<tool_call>\s*(\{.*?\})\s*</tool_call>`)
+	toolBodyPattern     = regexp.MustCompile(`(?is)<tool_call>(.*?)</tool_call>`)
+	codeFencePattern    = regexp.MustCompile("(?s)^```[a-zA-Z0-9_-]*\\s*(.*?)\\s*```$")
 	toolPattern         = regexp.MustCompile(`(?is)<tool_call>\s*([a-zA-Z0-9_]+)\s*(.*?)</tool_call>`)
 	argumentPattern     = regexp.MustCompile(`(?is)<arg_key>\s*([^<]+?)\s*</arg_key>\s*<arg_value>(.*?)</arg_value>`)
 	reasoningPattern    = regexp.MustCompile(`(?is)<tool_call>.*?</tool_call>|</?(?:analysis|think)>|<\|?channel\|>\s*(?:analysis|final)\b`)
@@ -953,32 +956,53 @@ var (
 	truncatedKaomoji    = regexp.MustCompile(`>[wWoOvV/^_.-]{1,8}$`)
 )
 
+func stripToolCodeFence(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if match := codeFencePattern.FindStringSubmatch(trimmed); len(match) == 2 {
+		return strings.TrimSpace(match[1])
+	}
+	return trimmed
+}
+
+func decodeJSONToolCall(raw string, step, index int) (toolCall, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if !strings.HasPrefix(trimmed, "{") {
+		return toolCall{}, false
+	}
+	var parsed struct {
+		Name      string         `json:"name"`
+		Arguments map[string]any `json:"arguments"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil || strings.TrimSpace(parsed.Name) == "" {
+		return toolCall{}, false
+	}
+	args := map[string]string{}
+	for k, v := range parsed.Arguments {
+		if v == nil {
+			continue
+		}
+		args[k] = fmt.Sprint(v)
+	}
+	data, _ := json.Marshal(args)
+	return toolCall{
+		ID:       fmt.Sprintf("text_tool_call_json_%d_%d", step, index),
+		Type:     "function",
+		Function: toolFunction{Name: strings.TrimSpace(parsed.Name), Arguments: string(data)},
+	}, true
+}
+
 func parseTextToolCalls(content string, step int) []toolCall {
 	content = stripReasoning(content)
 	var result []toolCall
 
 	// Match JSON-format tool calls: <tool_call>{"name": "...", "arguments": {...}}</tool_call>
-	for index, match := range jsonToolPattern.FindAllStringSubmatch(content, -1) {
+	// including optional markdown code fences inside the tag.
+	for _, match := range toolBodyPattern.FindAllStringSubmatch(content, -1) {
 		if len(match) != 2 {
 			continue
 		}
-		var parsed struct {
-			Name      string         `json:"name"`
-			Arguments map[string]any `json:"arguments"`
-		}
-		if err := json.Unmarshal([]byte(match[1]), &parsed); err == nil && parsed.Name != "" {
-			args := map[string]string{}
-			for k, v := range parsed.Arguments {
-				if v == nil {
-					continue
-				}
-				args[k] = fmt.Sprint(v)
-			}
-			data, _ := json.Marshal(args)
-			result = append(result, toolCall{
-				ID: fmt.Sprintf("text_tool_call_json_%d_%d", step, index), Type: "function",
-				Function: toolFunction{Name: parsed.Name, Arguments: string(data)},
-			})
+		if call, ok := decodeJSONToolCall(stripToolCodeFence(match[1]), step, len(result)); ok {
+			result = append(result, call)
 		}
 	}
 	if len(result) > 0 {
@@ -1015,6 +1039,17 @@ func parseTextToolCalls(content string, step int) []toolCall {
 			ID: fmt.Sprintf("text_tool_call_%d_%d", step, index), Type: "function",
 			Function: toolFunction{Name: name, Arguments: string(data)},
 		})
+	}
+	if len(result) > 0 {
+		return result
+	}
+
+	// Fallback for an unclosed trailing <tool_call>{...} emitted at the end of a turn.
+	if idx := strings.LastIndex(strings.ToLower(content), "<tool_call>"); idx >= 0 {
+		tail := stripToolCodeFence(content[idx+len("<tool_call>"):])
+		if call, ok := decodeJSONToolCall(tail, step, 0); ok {
+			return []toolCall{call}
+		}
 	}
 	return result
 }

@@ -406,8 +406,9 @@ func claimsGenericDelivery(value string) bool {
 	}
 	for _, negation := range []string{
 		"не скинул", "не кинул", "не отправил", "не прислал",
+		"не отправля", "не скидыва", "не кида", "не присыла", "не высыла", "не посыла", "не шлёт", "не шлю",
 		"не смог", "не получилось", "не удалось", "не вышло", "не могу", "нет стикер",
-		"couldn't send", "failed to send", "didn't send", "not sent", "cannot send", "can't send", "no sticker",
+		"couldn't send", "failed to send", "didn't send", "not sent", "not sending", "won't send", "cannot send", "can't send", "no sticker",
 	} {
 		if strings.Contains(lower, negation) {
 			return false
@@ -418,8 +419,9 @@ func claimsGenericDelivery(value string) bool {
 	}
 	for _, indicator := range []string{
 		"скинул", "кинул", "отправил", "прислал", "выслал", "послал",
+		"отправля", "скидыва", "кида", "присыла", "высыла", "посыла", "шлёт", "шлю",
 		"держи", "лови", "готово", "улетел", "вот ",
-		"sent", "here you go", "here's", "here are",
+		"sent", "sending", "sends", "here you go", "here's", "here are",
 	} {
 		if strings.Contains(lower, indicator) {
 			return true

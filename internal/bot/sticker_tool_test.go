@@ -737,4 +737,15 @@ func TestStickerGuardDoesNotTriggerOnNormalOrHonestRepliesOrPackManagement(t *te
 	if check2("Готово!") != "" {
 		t.Fatal("expected check to be suppressed after manage_sticker_packs mutation")
 	}
+
+	// Verify present-tense / RP sticker delivery claims and negations.
+	if !shouldRetryUnconfirmedStickerAnswer("скинь стикер", "*радостно кивает и отправляет стикер* :3с Взгляни-ка сюда!") {
+		t.Fatal("RP present-tense sticker claim should trigger retry")
+	}
+	if shouldRetryUnconfirmedStickerAnswer("скинь стикер", "Я сейчас не отправляю стикеры") {
+		t.Fatal("present-tense negation should not trigger sticker retry")
+	}
+	if shouldRetryUnconfirmedStickerAnswer("привет", "*отправляет воздушный поцелуй*") {
+		t.Fatal("non-sticker RP action on greeting should not trigger sticker retry")
+	}
 }
