@@ -251,7 +251,7 @@ func (b *Bot) runChatSleep(ctx context.Context, chatID int64, manual bool) (slee
 	userPrompt := fmt.Sprintf("Existing shared chat memories (JSON):\n%s\n\nRecent chat transcript:\n%s",
 		string(existingJSON), transcript.String())
 
-	raw, err := b.llm.CompleteJSON(ctx, sleepSystemPrompt, userPrompt, 4096)
+	raw, err := b.llm.CompleteJSON(ctx, sleepSystemPrompt, userPrompt, 6144)
 	if err != nil {
 		return sleepReport{}, err
 	}
@@ -426,7 +426,7 @@ func (b *Bot) memorySleepLoop(ctx context.Context) {
 			if !dueBatch && !dueDaily {
 				continue
 			}
-			runCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+			runCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
 			if _, err := b.runChatSleep(runCtx, s.ChatID, false); err != nil && !errors.Is(err, errSleepBusy) {
 				log.Printf(resources.Get("telegram.log.memory_sleep_failed"), s.ChatID, err)
 			}

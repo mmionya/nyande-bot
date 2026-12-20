@@ -243,7 +243,7 @@ func TestCompleteJSONRetriesOnLengthLimit(t *testing.T) {
 		t.Fatalf("out=%q err=%v limits=%v", out, err, limits)
 	}
 
-	// Verify OpenRouter endpoints disable reasoning for CompleteJSON and fall back on HTTP 400.
+	// Verify OpenRouter endpoints bound reasoning (max_tokens -> effort=low -> omitted on HTTP 400).
 	calls := 0
 	orClient := New(config.Config{LLMEnabled: true, LLMBaseURL: "https://openrouter.ai/api/v1", LLMModel: "test", LLMTimeout: time.Second})
 	orClient.http.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -252,28 +252,40 @@ func TestCompleteJSONRetriesOnLengthLimit(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Fatal(err)
 		}
-		if calls == 1 {
+		switch calls {
+		case 1:
 			reasoning, ok := body["reasoning"].(map[string]any)
-			if !ok || reasoning["enabled"] != false {
-				t.Fatalf("expected reasoning.enabled=false on OpenRouter CompleteJSON, got %#v", body["reasoning"])
+			if !ok || reasoning["max_tokens"] != float64(2048) {
+				t.Fatalf("expected reasoning.max_tokens=2048 on OpenRouter CompleteJSON, got %#v", body["reasoning"])
 			}
 			return &http.Response{
 				StatusCode: 400,
 				Header:     make(http.Header),
-				Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"reasoning not supported"}}`)),
+				Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"max_tokens reasoning not supported"}}`)),
+			}, nil
+		case 2:
+			reasoning, ok := body["reasoning"].(map[string]any)
+			if !ok || reasoning["effort"] != "low" {
+				t.Fatalf("expected reasoning.effort=low fallback, got %#v", body["reasoning"])
+			}
+			return &http.Response{
+				StatusCode: 400,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"effort not supported"}}`)),
+			}, nil
+		default:
+			if _, hasReasoning := body["reasoning"]; hasReasoning {
+				t.Fatalf("final fallback request must omit reasoning, got %#v", body["reasoning"])
+			}
+			return &http.Response{
+				StatusCode: 200,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader(`{"choices":[{"finish_reason":"stop","message":{"content":"{\"ok\":true}"}}]}`)),
 			}, nil
 		}
-		if _, hasReasoning := body["reasoning"]; hasReasoning {
-			t.Fatalf("fallback request must omit reasoning, got %#v", body["reasoning"])
-		}
-		return &http.Response{
-			StatusCode: 200,
-			Header:     make(http.Header),
-			Body:       io.NopCloser(strings.NewReader(`{"choices":[{"finish_reason":"stop","message":{"content":"{\"ok\":true}"}}]}`)),
-		}, nil
 	})
-	out, err = orClient.CompleteJSON(context.Background(), "sys", "usr", 1024)
-	if err != nil || out != `{"ok":true}` || calls != 2 {
+	out, err = orClient.CompleteJSON(context.Background(), "sys", "usr", 6144)
+	if err != nil || out != `{"ok":true}` || calls != 3 {
 		t.Fatalf("OpenRouter CompleteJSON fallback failed: out=%q err=%v calls=%d", out, err, calls)
 	}
 }

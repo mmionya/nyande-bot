@@ -553,16 +553,26 @@ func (c *Client) CompleteJSON(ctx context.Context, systemPrompt, userPrompt stri
 	}
 	ep := c.defaultEndpoint()
 	ep.temperature = 0.2
-	ep.disableReasoning = endpointUsesOpenRouter(ep)
-	retryTokens := min(8192, max(4096, maxTokens*4))
+	const reasoningBudget = 2048
+	var reasoningModes []map[string]any
+	if endpointUsesOpenRouter(ep) {
+		if maxTokens >= reasoningBudget*2 {
+			reasoningModes = append(reasoningModes, map[string]any{"max_tokens": reasoningBudget})
+		}
+		reasoningModes = append(reasoningModes, map[string]any{"effort": "low"})
+	}
+	reasoningModes = append(reasoningModes, nil)
+	modeIdx := 0
+	retryTokens := min(16384, max(4096, maxTokens*2))
 	for {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
+		ep.reasoningCfg = reasoningModes[modeIdx]
 		response, err := c.completeAttemptWithEndpoint(ctx, ep, messages, nil, false, maxTokens)
 		if err != nil {
-			if ep.disableReasoning && strings.Contains(err.Error(), "LLM HTTP 400:") {
-				ep.disableReasoning = false
+			if ep.reasoningCfg != nil && modeIdx+1 < len(reasoningModes) && strings.Contains(err.Error(), "LLM HTTP 400:") {
+				modeIdx++
 				continue
 			}
 			return "", err
@@ -592,8 +602,8 @@ func (c *Client) completeAttemptWithEndpoint(ctx context.Context, ep targetEndpo
 		"model": ep.model, "messages": messages,
 		"temperature": ep.temperature, "max_tokens": maxTokens,
 	}
-	if ep.disableReasoning {
-		payload["reasoning"] = map[string]any{"enabled": false}
+	if len(ep.reasoningCfg) > 0 {
+		payload["reasoning"] = ep.reasoningCfg
 	}
 	if allowTools && len(tools) > 0 {
 		payload["tools"] = tools
