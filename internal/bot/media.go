@@ -73,7 +73,7 @@ func (b *Bot) downloadAndSendMedia(ctx context.Context, message *telegram.Messag
 		b.state.TwitterDownloads.Add(1)
 	case "reddit":
 		b.state.RedditDownloads.Add(1)
-	case "youtube":
+	case "youtube", "youtube_music":
 		b.state.YouTubeDownloads.Add(1)
 	case "xiaohongshu":
 		b.state.XiaohongshuDownloads.Add(1)
@@ -107,7 +107,17 @@ func (b *Bot) sendDownloadedMedia(ctx context.Context, message *telegram.Message
 	uploads := make([]telegram.Upload, 0, len(result.Items))
 	attachments := make([]cachedAttachment, len(result.Items))
 	for index, item := range result.Items {
-		attachments[index] = cachedAttachment{Kind: item.Kind, Name: item.Name, MIME: item.MIME, Data: item.Data}
+		attachments[index] = cachedAttachment{
+			Kind:      item.Kind,
+			Name:      item.Name,
+			MIME:      item.MIME,
+			Data:      item.Data,
+			Thumbnail: item.Thumbnail,
+			Title:     item.Title,
+			Performer: item.Performer,
+			Album:     item.Album,
+			Duration:  item.Duration,
+		}
 		upload, err := b.downloadedUpload(ctx, item)
 		if err != nil {
 			return nil, err
@@ -120,8 +130,8 @@ func (b *Bot) sendDownloadedMedia(ctx context.Context, message *telegram.Message
 	var sent []telegram.Message
 	for start := 0; start < len(uploads); {
 		end := start + 1
-		if uploads[start].Kind != "animation" {
-			for end < len(uploads) && end-start < 10 && uploads[end].Kind != "animation" {
+		if uploads[start].Kind != "animation" && uploads[start].Kind != "audio" {
+			for end < len(uploads) && end-start < 10 && uploads[end].Kind != "animation" && uploads[end].Kind != "audio" {
 				end++
 			}
 		}
@@ -189,6 +199,12 @@ func downloadErrorDiagnostic(full string) string {
 }
 
 func humanDownloadError(rawURL string, err error) string {
+	if errors.Is(err, downloader.ErrMusicTooLong) {
+		return resources.Get("downloader.error.music_too_long")
+	}
+	if errors.Is(err, downloader.ErrMusicTooLarge) {
+		return resources.Get("downloader.error.too_large")
+	}
 	if message := downloader.VideoCompressionMessage(err); message != "" {
 		return message
 	}

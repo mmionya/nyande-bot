@@ -58,11 +58,12 @@ func musicTestBot(t *testing.T) (*Bot, *[]musicRequest) {
 					t.Fatal("wrong cover MIME type")
 				}
 			}
-			file, _, err := r.FormFile("audio")
+			file, header, err := r.FormFile("audio")
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer file.Close()
+			request.payload["filename"] = header.Filename
 			data, _ := io.ReadAll(file)
 			if string(data) != "MP3 test bytes" {
 				t.Fatalf("wrong audio payload %q", data)
@@ -175,6 +176,70 @@ func TestTelegramMusicForwardsCoverInAudioUpload(t *testing.T) {
 	}
 	if audio == nil || audio.payload["thumbnail"] != "attach://cover" || audio.payload["cover"] != "JPEG cover bytes" {
 		t.Fatal("downloaded cover was not attached to the audio message")
+	}
+}
+
+func TestTelegramMusicPrefersDownloadedMetadataAndForwardsAudioDownload(t *testing.T) {
+	b, requests := musicTestBot(t)
+	b.music.search = func(_ context.Context, _ string, _ int) ([]music.Track, error) {
+		// Mimic ytmsearch flat results where artist and duration are absent.
+		return []music.Track{{ID: "9V4EOblFuRk", Title: "Flat Title", URL: "https://music.youtube.com/watch?v=9V4EOblFuRk"}}, nil
+	}
+	b.music.download = func(context.Context, music.Track) (downloader.Media, error) {
+		return downloader.Media{
+			Kind:      "audio",
+			Name:      "TUYU - Bus Song.mp3",
+			MIME:      "audio/mpeg",
+			Data:      []byte("MP3 test bytes"),
+			Thumbnail: []byte("JPEG cover bytes"),
+			Title:     "Bus Song",
+			Performer: "TUYU",
+			Duration:  195,
+		}, nil
+	}
+	if err := b.HandleUpdate(context.Background(), musicMessage("/play ytm: bus")); err != nil {
+		t.Fatal(err)
+	}
+	var audio *musicRequest
+	for i := range *requests {
+		if (*requests)[i].method == "sendAudio" {
+			audio = &(*requests)[i]
+		}
+	}
+	if audio == nil || audio.payload["title"] != "Bus Song" || audio.payload["performer"] != "TUYU" ||
+		audio.payload["duration"] != "195" || audio.payload["filename"] != "TUYU - Bus Song.mp3" ||
+		audio.payload["thumbnail"] != "attach://cover" {
+		t.Fatalf("downloaded metadata not forwarded in /play: %+v", audio)
+	}
+
+	before := len(*requests)
+	msg := &telegram.Message{MessageID: 11, Chat: telegram.Chat{ID: 1, Type: "private"}, From: &telegram.User{ID: 2}}
+	_, err := b.sendDownloadedMedia(context.Background(), msg, downloader.Result{
+		Source: "youtube_music",
+		Items: []downloader.Media{{
+			Kind:      "audio",
+			Name:      "TUYU - Bus Song.mp3",
+			MIME:      "audio/mpeg",
+			Data:      []byte("MP3 test bytes"),
+			Thumbnail: []byte("JPEG cover bytes"),
+			Title:     "Bus Song",
+			Performer: "TUYU",
+			Duration:  195,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	audio = nil
+	for i := before; i < len(*requests); i++ {
+		if (*requests)[i].method == "sendAudio" {
+			audio = &(*requests)[i]
+		}
+	}
+	if audio == nil || audio.payload["title"] != "Bus Song" || audio.payload["performer"] != "TUYU" ||
+		audio.payload["duration"] != "195" || audio.payload["filename"] != "TUYU - Bus Song.mp3" ||
+		audio.payload["thumbnail"] != "attach://cover" || audio.payload["cover"] != "JPEG cover bytes" {
+		t.Fatalf("downloaded audio metadata not forwarded in sendDownloadedMedia: %+v", audio)
 	}
 }
 

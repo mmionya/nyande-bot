@@ -26,6 +26,10 @@ type Media struct {
 	Data      []byte
 	URL       string
 	Thumbnail []byte
+	Title     string
+	Performer string
+	Album     string
+	Duration  int
 }
 
 type Result struct {
@@ -87,6 +91,8 @@ func (d *Downloader) Download(ctx context.Context, rawURL string) (Result, error
 		operation = d.downloadXiaohongshu
 	case IsPinterest(parsed):
 		operation = d.downloadPinterest
+	case IsYouTubeMusic(parsed):
+		operation = d.downloadYouTubeMusic
 	case IsYouTube(parsed):
 		operation = d.downloadYTDLP
 	case isDirectMedia(parsed):
@@ -165,6 +171,10 @@ func IsXiaohongshu(value *url.URL) bool {
 
 func IsPinterest(value *url.URL) bool {
 	return hostMatches(value.Hostname(), pinterestDomains...)
+}
+
+func IsYouTubeMusic(value *url.URL) bool {
+	return hostMatches(value.Hostname(), "music.youtube.com")
 }
 
 func IsYouTube(value *url.URL) bool {

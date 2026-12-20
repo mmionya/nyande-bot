@@ -91,7 +91,14 @@ func youtubeDefiniteUnavailableError(err error) bool {
 	if err == nil {
 		return false
 	}
-	for _, diagnostic := range extractErrorLines(err.Error()) {
+	return youtubeDefiniteUnavailableText(err.Error())
+}
+
+func youtubeDefiniteUnavailableText(text string) bool {
+	if text == "" {
+		return false
+	}
+	for _, diagnostic := range extractErrorLines(text) {
 		switch {
 		case strings.Contains(diagnostic, "private video"),
 			strings.Contains(diagnostic, "video is private"),
@@ -205,6 +212,8 @@ func (d *Downloader) downloadYTDLPAttemptWithMode(ctx context.Context, value *ur
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 	items := make([]Media, 0)
 	caption := ""
+	var metaTitle, metaPerformer, metaAlbum string
+	var metaDuration int
 	oversizedMedia := false
 	for _, entry := range entries {
 		if entry.IsDir() {
@@ -214,6 +223,9 @@ func (d *Downloader) downloadYTDLPAttemptWithMode(ctx context.Context, value *ur
 		if strings.HasSuffix(entry.Name(), ".info.json") {
 			if caption == "" {
 				caption = ytdlpCaption(fullPath, isYouTube, IsInstagram(value))
+			}
+			if isYouTube && metaTitle == "" {
+				metaTitle, metaPerformer, metaAlbum, metaDuration = resolveYouTubeInfoMetadata(fullPath)
 			}
 			continue
 		}
@@ -244,6 +256,9 @@ func (d *Downloader) downloadYTDLPAttemptWithMode(ctx context.Context, value *ur
 			if err != nil {
 				return Result{}, err
 			}
+			if isYouTube {
+				item.Title, item.Performer, item.Album, item.Duration = metaTitle, metaPerformer, metaAlbum, metaDuration
+			}
 			items, err = d.appendMedia(items, item)
 			if err != nil {
 				return Result{}, err
@@ -270,7 +285,11 @@ func (d *Downloader) downloadYTDLPAttemptWithMode(ctx context.Context, value *ur
 			}
 			name = strings.TrimSuffix(name, filepath.Ext(name)) + extension
 		}
-		items, err = d.appendMedia(items, Media{Kind: kind, Name: name, MIME: contentType, Data: data})
+		item := Media{Kind: kind, Name: name, MIME: contentType, Data: data}
+		if isYouTube && kind == "video" {
+			item.Title, item.Performer, item.Album, item.Duration = metaTitle, metaPerformer, metaAlbum, metaDuration
+		}
+		items, err = d.appendMedia(items, item)
 		if err != nil {
 			return Result{}, err
 		}

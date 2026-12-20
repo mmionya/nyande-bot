@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mmionya/nyande-bot/internal/downloader"
 	"github.com/mmionya/nyande-bot/internal/telegram"
 	"github.com/mmionya/nyande-bot/resources"
 )
@@ -25,6 +26,10 @@ func (b *Bot) audioFileLimit() int64 {
 }
 
 func (b *Bot) convertMediaToAudio(ctx context.Context, data []byte, name string) ([]byte, error) {
+	return b.convertMediaToAudioWithMetadata(ctx, data, name, "", "", "")
+}
+
+func (b *Bot) convertMediaToAudioWithMetadata(ctx context.Context, data []byte, name, title, performer, album string) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -46,13 +51,24 @@ func (b *Bot) convertMediaToAudio(ctx context.Context, data []byte, name string)
 	execCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	output := filepath.Join(tempDir, "audio.mp3")
-	cmd := exec.CommandContext(execCtx, firstString(b.cfg.FFmpegPath, "ffmpeg"),
+	args := []string{
 		"-hide_banner", "-loglevel", "error", "-nostdin",
 		"-protocol_whitelist", "file,pipe", "-format_whitelist", mediaInputFormats,
 		"-i", input, "-map", "0:a:0", "-vn",
 		"-c:a", "libmp3lame", "-b:a", "192k", "-ar", "44100", "-ac", "2",
-		"-fs", fmt.Sprint(limit+1), "-y", output,
-	)
+		"-id3v2_version", "3",
+	}
+	if title != "" {
+		args = append(args, "-metadata", "title="+title)
+	}
+	if performer != "" {
+		args = append(args, "-metadata", "artist="+performer)
+	}
+	if album != "" {
+		args = append(args, "-metadata", "album="+album)
+	}
+	args = append(args, "-fs", fmt.Sprint(limit+1), "-y", output)
+	cmd := exec.CommandContext(execCtx, firstString(b.cfg.FFmpegPath, "ffmpeg"), args...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		if execCtx.Err() != nil {
@@ -97,7 +113,7 @@ func (b *Bot) audioCommand(ctx context.Context, message *telegram.Message) error
 		return err
 	}
 
-	audio, err := b.convertMediaToAudio(ctx, target.Data, target.Name)
+	audio, err := b.convertMediaToAudioWithMetadata(ctx, target.Data, target.Name, target.Title, target.Performer, target.Album)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -110,13 +126,26 @@ func (b *Bot) audioCommand(ctx context.Context, message *telegram.Message) error
 		return sendErr
 	}
 
-	name := filepath.Base(strings.ReplaceAll(target.Name, "\\", "/"))
-	stem := strings.TrimSpace(strings.TrimSuffix(name, filepath.Ext(name)))
-	if stem == "" || stem == "." || stem == ".." {
-		stem = "audio"
+	uploadName := ""
+	if target.Title != "" || target.Performer != "" {
+		uploadName = downloader.MusicFilename(target.Performer, target.Title)
+	} else {
+		name := filepath.Base(strings.ReplaceAll(target.Name, "\\", "/"))
+		stem := strings.TrimSpace(strings.TrimSuffix(name, filepath.Ext(name)))
+		if stem == "" || stem == "." || stem == ".." {
+			stem = "audio"
+		}
+		uploadName = stem + ".mp3"
 	}
 	_, err = b.telegram.SendUpload(ctx, message.Chat.ID, telegram.Upload{
-		Kind: "audio", Name: stem + ".mp3", MIME: "audio/mpeg", Data: audio,
+		Kind:      "audio",
+		Name:      uploadName,
+		MIME:      "audio/mpeg",
+		Data:      audio,
+		Title:     target.Title,
+		Performer: target.Performer,
+		Duration:  target.Duration,
+		Thumbnail: target.Thumbnail,
 	}, message.MessageID)
 	if err != nil {
 		_, sendErr := b.telegram.SendMessage(ctx, message.Chat.ID,

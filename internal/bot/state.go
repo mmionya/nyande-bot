@@ -66,6 +66,11 @@ type cachedAttachment struct {
 	Name          string
 	MIME          string
 	Data          []byte
+	Thumbnail     []byte
+	Title         string
+	Performer     string
+	Album         string
+	Duration      int
 	PreviewFileID string // Telegram sticker thumbnail, used only if rendering fails.
 }
 

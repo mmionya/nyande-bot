@@ -24,20 +24,28 @@ import (
 const musicCoverDownloadLimit = 4 * 1024 * 1024
 const musicThumbnailLimit = 200 * 1024
 
-// Cover failure is optional: never discard a successfully downloaded song.
-// Prefer full extraction metadata to the often small/missing flat-search image.
-func (d *Downloader) musicCover(ctx context.Context, directory, searchArtwork string) ([]byte, []byte) {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
+func readMusicInfoJSON(infoPath string) music.Metadata {
 	var metadata music.Metadata
-	infoPath := filepath.Join(directory, "track.info.json")
 	if stat, err := os.Lstat(infoPath); err == nil && stat.Mode().IsRegular() && stat.Size() <= musicCoverDownloadLimit {
 		if data, err := os.ReadFile(infoPath); err == nil {
 			if err := json.Unmarshal(data, &metadata); err != nil {
-				metadata = music.Metadata{}
+				return music.Metadata{}
 			}
 		}
 	}
+	return metadata
+}
+
+// Cover failure is optional: never discard a successfully downloaded song.
+// Prefer full extraction metadata to the often small/missing flat-search image.
+func (d *Downloader) musicCover(ctx context.Context, directory, searchArtwork string) ([]byte, []byte) {
+	metadata := readMusicInfoJSON(filepath.Join(directory, "track.info.json"))
+	return d.musicCoverFromMetadata(ctx, metadata, searchArtwork)
+}
+
+func (d *Downloader) musicCoverFromMetadata(ctx context.Context, metadata music.Metadata, searchArtwork string) ([]byte, []byte) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	candidates := []string{metadata.Thumbnail}
 	for i := len(metadata.Thumbnails) - 1; i >= 0 && len(candidates) < 3; i-- {
 		candidates = append(candidates, metadata.Thumbnails[i].URL)
@@ -88,6 +96,7 @@ func normalizeMusicCover(data []byte) ([]byte, []byte, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	source = cropBlackPillarbox(source)
 	cover, err := musicCoverJPEG(source, 1024, 1024*1024)
 	if err != nil {
 		return nil, nil, err
@@ -97,6 +106,54 @@ func normalizeMusicCover(data []byte) ([]byte, []byte, error) {
 		return nil, nil, err
 	}
 	return cover, thumbnail, nil
+}
+
+// cropBlackPillarbox removes symmetric opaque black sidebars from landscape
+// YouTube Music Art Track thumbnails (e.g. 1280x720 framing a 720x720 square cover),
+// leaving regular widescreen images and transparent covers untouched.
+func cropBlackPillarbox(source image.Image) image.Image {
+	bounds := source.Bounds()
+	width, height := bounds.Dx(), bounds.Dy()
+	if width <= height || width-height < 16 {
+		return source
+	}
+	margin := (width - height) / 2
+	inset := min(4, margin/4)
+	sampleWidth := margin - inset
+	if sampleWidth < 4 {
+		return source
+	}
+	isOpaqueBlack := func(x, y int) bool {
+		r, g, b, a := source.At(bounds.Min.X+x, bounds.Min.Y+y).RGBA()
+		return (a>>8) >= 240 && (r>>8) <= 20 && (g>>8) <= 20 && (b>>8) <= 20
+	}
+	const samples = 8
+	for sy := 0; sy < samples; sy++ {
+		y := sy * (height - 1) / (samples - 1)
+		for sx := 0; sx < samples; sx++ {
+			dx := sx * (sampleWidth - 1) / (samples - 1)
+			if !isOpaqueBlack(dx, y) || !isOpaqueBlack(width-1-dx, y) {
+				return source
+			}
+		}
+	}
+	hasContent := false
+	for sy := 1; sy < samples-1 && !hasContent; sy++ {
+		y := sy * (height - 1) / (samples - 1)
+		for sx := 1; sx < samples-1; sx++ {
+			x := margin + sx*(height-1)/(samples-1)
+			if !isOpaqueBlack(x, y) {
+				hasContent = true
+				break
+			}
+		}
+	}
+	if !hasContent {
+		return source
+	}
+	cropped := image.NewRGBA(image.Rect(0, 0, height, height))
+	draw.Draw(cropped, cropped.Bounds(), source, image.Pt(bounds.Min.X+margin, bounds.Min.Y), draw.Src)
+	return cropped
 }
 
 func musicCoverJPEG(source image.Image, side, byteLimit int) ([]byte, error) {
@@ -125,20 +182,39 @@ func musicCoverJPEG(source image.Image, side, byteLimit int) ([]byte, error) {
 	return nil, errors.New("JPEG cover exceeds byte limit")
 }
 
-// Copy compressed audio frames unchanged and attach JPEG artwork as an ID3 cover.
+// Copy compressed audio frames unchanged and attach ID3 tags and optional JPEG artwork.
 // Keep the original file if remuxing fails or would exceed the upload limit.
 func embedMusicCover(ctx context.Context, ffmpeg, directory, audio string, cover []byte, limit int64) (string, error) {
+	return embedMusicMetadata(ctx, ffmpeg, directory, audio, cover, "", "", "", limit)
+}
+
+func embedMusicMetadata(ctx context.Context, ffmpeg, directory, audio string, cover []byte, title, performer, album string, limit int64) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	coverPath := filepath.Join(directory, "cover.jpg")
-	if err := os.WriteFile(coverPath, cover, 0600); err != nil {
-		return "", err
+	args := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-threads", "1", "-i", audio}
+	if len(cover) > 0 {
+		coverPath := filepath.Join(directory, "cover.jpg")
+		if err := os.WriteFile(coverPath, cover, 0600); err != nil {
+			return "", err
+		}
+		args = append(args, "-i", coverPath, "-map", "0:a:0", "-map", "1:v:0", "-map_metadata", "0", "-c", "copy",
+			"-id3v2_version", "3", "-disposition:v:0", "attached_pic",
+			"-metadata:s:v:0", "title=Album cover", "-metadata:s:v:0", "comment=Cover (front)")
+	} else {
+		args = append(args, "-map", "0:a:0", "-map_metadata", "0", "-c", "copy", "-id3v2_version", "3")
+	}
+	if title != "" {
+		args = append(args, "-metadata", "title="+title)
+	}
+	if performer != "" {
+		args = append(args, "-metadata", "artist="+performer)
+	}
+	if album != "" {
+		args = append(args, "-metadata", "album="+album)
 	}
 	output := filepath.Join(directory, "covered.mp3")
-	command := exec.CommandContext(ctx, ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-threads", "1",
-		"-i", audio, "-i", coverPath, "-map", "0:a:0", "-map", "1:v:0", "-map_metadata", "0", "-c", "copy",
-		"-id3v2_version", "3", "-disposition:v:0", "attached_pic", "-metadata:s:v:0", "title=Album cover",
-		"-metadata:s:v:0", "comment=Cover (front)", "-y", output)
+	args = append(args, "-y", output)
+	command := exec.CommandContext(ctx, ffmpeg, args...)
 	configureYTDLPProcess(command)
 	command.WaitDelay = time.Second
 	command.Stdout, command.Stderr = io.Discard, io.Discard

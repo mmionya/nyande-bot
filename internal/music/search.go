@@ -71,15 +71,19 @@ func Identifier(query string) (string, error) {
 }
 
 type Metadata struct {
-	ID         string  `json:"id"`
-	Title      string  `json:"title"`
-	Track      string  `json:"track"`
-	Artist     string  `json:"artist"`
-	Uploader   string  `json:"uploader"`
-	Duration   float64 `json:"duration"`
-	URL        string  `json:"url"`
-	WebpageURL string  `json:"webpage_url"`
-	Thumbnail  string  `json:"thumbnail"`
+	ID         string   `json:"id"`
+	Title      string   `json:"title"`
+	Track      string   `json:"track"`
+	Artist     string   `json:"artist"`
+	Artists    []string `json:"artists"`
+	Creator    string   `json:"creator"`
+	Uploader   string   `json:"uploader"`
+	Channel    string   `json:"channel"`
+	Album      string   `json:"album"`
+	Duration   float64  `json:"duration"`
+	URL        string   `json:"url"`
+	WebpageURL string   `json:"webpage_url"`
+	Thumbnail  string   `json:"thumbnail"`
 	Thumbnails []struct {
 		URL string `json:"url"`
 	} `json:"thumbnails"`
@@ -167,14 +171,11 @@ func FromMetadata(entry Metadata, source string) (Track, bool) {
 			source = "youtube"
 		}
 	}
-	title := entry.Title
-	if entry.Track != "" {
-		title = entry.Track
+	title := strings.TrimSpace(entry.Title)
+	if strings.TrimSpace(entry.Track) != "" {
+		title = strings.TrimSpace(entry.Track)
 	}
-	author := entry.Artist
-	if author == "" {
-		author = entry.Uploader
-	}
+	author := entry.ResolvedAuthor()
 	art := entry.Thumbnail
 	if art == "" && len(entry.Thumbnails) > 0 {
 		art = entry.Thumbnails[len(entry.Thumbnails)-1].URL
@@ -187,6 +188,36 @@ func FromMetadata(entry Metadata, source string) (Track, bool) {
 		track.ArtworkURL = art
 	}
 	return track, true
+}
+
+func (m Metadata) ResolvedAuthor() string {
+	if s := strings.TrimSpace(m.Artist); s != "" {
+		return s
+	}
+	var artists []string
+	for _, a := range m.Artists {
+		if trimmed := strings.TrimSpace(a); trimmed != "" {
+			artists = append(artists, trimmed)
+		}
+	}
+	if len(artists) > 0 {
+		return strings.Join(artists, ", ")
+	}
+	if s := strings.TrimSpace(m.Creator); s != "" {
+		return s
+	}
+	if s := cleanTopicSuffix(m.Uploader); s != "" {
+		return s
+	}
+	return cleanTopicSuffix(m.Channel)
+}
+
+func cleanTopicSuffix(name string) string {
+	name = strings.TrimSpace(name)
+	if len(name) > len(" - Topic") && strings.EqualFold(name[len(name)-len(" - Topic"):], " - Topic") {
+		return strings.TrimSpace(name[:len(name)-len(" - Topic")])
+	}
+	return name
 }
 
 func clip(s string, limit int) string {

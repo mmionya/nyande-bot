@@ -15,7 +15,17 @@ import (
 // Only automatic downloads get this presentation rule. Explicit /video uploads
 // bypass it, and the media cache keeps the original file for later conversions.
 func (b *Bot) downloadedUpload(ctx context.Context, item downloader.Media) (telegram.Upload, error) {
-	upload := telegram.Upload{Kind: item.Kind, Name: item.Name, MIME: item.MIME, Data: item.Data, URL: item.URL}
+	upload := telegram.Upload{
+		Kind:      item.Kind,
+		Name:      item.Name,
+		MIME:      item.MIME,
+		Data:      item.Data,
+		URL:       item.URL,
+		Title:     item.Title,
+		Performer: item.Performer,
+		Duration:  item.Duration,
+		Thumbnail: item.Thumbnail,
+	}
 	if err := ctx.Err(); err != nil {
 		return upload, err
 	}

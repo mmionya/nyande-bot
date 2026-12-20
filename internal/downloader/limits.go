@@ -25,7 +25,8 @@ func (d *Downloader) appendMedia(items []Media, item Media) ([]Media, error) {
 }
 
 func terminalDownloadError(err error) bool {
-	return errors.Is(err, ErrVideoCompression) || errors.Is(err, errMediaResultTooLarge)
+	return errors.Is(err, ErrVideoCompression) || errors.Is(err, errMediaResultTooLarge) ||
+		errors.Is(err, ErrMusicTooLong) || errors.Is(err, ErrMusicTooLarge)
 }
 
 // Read before decoding so an oversized valid JSON prefix cannot bypass the cap.

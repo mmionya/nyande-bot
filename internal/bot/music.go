@@ -326,8 +326,14 @@ func (b *Bot) sendMusic(ctx context.Context, message *telegram.Message, track mu
 	_ = b.telegram.SendChatAction(ctx, message.Chat.ID, "upload_audio")
 	audio, err := b.telegramMusic().download(ctx, track)
 	if err == nil {
+		title := firstString(audio.Title, track.Title)
+		performer := firstString(audio.Performer, track.Author)
+		duration := audio.Duration
+		if duration <= 0 {
+			duration = int(track.Duration.Seconds())
+		}
 		_, err = b.telegram.SendUpload(ctx, message.Chat.ID, telegram.Upload{Kind: "audio", Name: audio.Name, MIME: audio.MIME, Data: audio.Data,
-			Title: track.Title, Performer: track.Author, Duration: int(track.Duration.Seconds()), Thumbnail: audio.Thumbnail}, message.MessageID)
+			Title: title, Performer: performer, Duration: duration, Thumbnail: audio.Thumbnail}, message.MessageID)
 	}
 	if err != nil {
 		key := "telegram.music.download_failed"

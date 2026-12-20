@@ -89,6 +89,7 @@
   "downloader.error.telegram_send": "Файл скачался, но Telegram не разрешил его отправить. Попробуй другую публикацию или файл поменьше.",
   "downloader.error.timeout": "источник отвечает слишком долго — попробуй ещё раз",
   "downloader.error.too_large": "файл превышает разрешённый размер Telegram",
+  "downloader.error.music_too_long": "трек длиннее 30 минут или это прямой эфир",
   "downloader.status.downloading": "Скачиваю… {smiley}",
   "downloader.status.compressing": "Видео большое, сжимаю…",
   "downloader.error.video_compression_disabled": "Видео превышает лимит отправки, а сжатие отключено.",

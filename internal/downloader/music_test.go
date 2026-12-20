@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -198,5 +199,112 @@ fi
 				}
 			}
 		})
+	}
+}
+
+func TestResolveMusicMetadataAndFilename(t *testing.T) {
+	t.Run("art track metadata", func(t *testing.T) {
+		meta := music.Metadata{
+			Title:    "あの世行きのバスに乗ってさらば。",
+			Track:    "あの世行きのバスに乗ってさらば。",
+			Artist:   "TUYU",
+			Uploader: "ツユ - Topic",
+			Album:    "やっぱり雨は降るんだね",
+			Duration: 194.7,
+		}
+		title, performer, album, duration := resolveMusicMetadata(meta, music.Track{})
+		if title != "あの世行きのバスに乗ってさらば。" || performer != "TUYU" || album != "やっぱり雨は降るんだね" || duration != 195 {
+			t.Fatalf("got title=%q performer=%q album=%q duration=%d", title, performer, album, duration)
+		}
+		if got := MusicFilename(performer, title); got != "TUYU - あの世行きのバスに乗ってさらば。.mp3" {
+			t.Fatalf("filename=%q", got)
+		}
+	})
+
+	t.Run("strips duplicate artist prefix and topic suffix", func(t *testing.T) {
+		meta := music.Metadata{
+			Title:    "Rick Astley - Never Gonna Give You Up (Official Video)",
+			Uploader: "Rick Astley - Topic",
+			Duration: 213,
+		}
+		title, performer, _, _ := resolveMusicMetadata(meta, music.Track{})
+		if title != "Never Gonna Give You Up (Official Video)" || performer != "Rick Astley" {
+			t.Fatalf("got title=%q performer=%q", title, performer)
+		}
+	})
+
+	t.Run("preserves non-matching hyphenated title", func(t *testing.T) {
+		meta := music.Metadata{
+			Title:    "SOLOMON - DEADLOCK EDIT",
+			Uploader: "Restrained",
+		}
+		title, performer, _, _ := resolveMusicMetadata(meta, music.Track{})
+		if title != "SOLOMON - DEADLOCK EDIT" || performer != "Restrained" {
+			t.Fatalf("got title=%q performer=%q", title, performer)
+		}
+	})
+
+	t.Run("sanitizes unsafe filename characters", func(t *testing.T) {
+		if got := MusicFilename(`AC/DC`, `Song: "Test"?*<>|`); got != "AC DC - Song Test.mp3" {
+			t.Fatalf("filename=%q", got)
+		}
+		if got := MusicFilename("", ""); got != "track.mp3" {
+			t.Fatalf("empty filename=%q", got)
+		}
+	})
+}
+
+func TestDownloadYouTubeMusicRoutesToAudioWithMetadata(t *testing.T) {
+	script := `output=''
+while [ "$#" -gt 0 ]; do
+ if [ "$1" = --output ]; then output="$2"; break; fi
+ shift
+done
+printf 'MP3 data' > "${output%.*}.mp3"
+printf '%s' '{"title":"あの世行きのバスに乗ってさらば。","track":"あの世行きのバスに乗ってさらば。","artist":"TUYU","album":"やっぱり雨は降るんだね","duration":195,"thumbnail":"https://8.8.8.8/cover.png"}' > "${output%.*}.info.json"
+`
+	path := fakeYTDLPProcess(t, script)
+	ffmpeg := filepath.Join(t.TempDir(), "ffmpeg")
+	if err := os.WriteFile(ffmpeg, []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	d := New(config.Config{YTDownloadPath: path, FFmpegPath: ffmpeg, MaxFileSize: 1024 * 1024, MaxMediaItems: 10, RetryAttempts: 1})
+	cover := coverPNG(t, 64, 64)
+	d.client.Transport = mediaRedirectTransport(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode:    http.StatusOK,
+			Header:        http.Header{"Content-Type": {"image/png"}},
+			ContentLength: int64(len(cover)),
+			Body:          io.NopCloser(strings.NewReader(string(cover))),
+			Request:       r,
+		}, nil
+	})
+	result, err := d.Download(context.Background(), "https://music.youtube.com/watch?v=9V4EOblFuRk&si=test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Source != "youtube_music" || len(result.Items) != 1 {
+		t.Fatalf("unexpected result: source=%q items=%d", result.Source, len(result.Items))
+	}
+	item := result.Items[0]
+	if item.Kind != "audio" || item.MIME != "audio/mpeg" || item.Title != "あの世行きのバスに乗ってさらば。" ||
+		item.Performer != "TUYU" || item.Album != "やっぱり雨は降るんだね" || item.Duration != 195 ||
+		item.Name != "TUYU - あの世行きのバスに乗ってさらば。.mp3" || len(item.Thumbnail) == 0 {
+		t.Fatalf("unexpected audio metadata: %+v", item)
+	}
+}
+
+func TestMusicDownloadMatchFilterReturnsTooLong(t *testing.T) {
+	path := fakeYTDLPProcess(t, `printf '[download] 9V4EOblFuRk does not pass filter (!is_live & duration <=? 1800), skipping ..\n'
+exit 0
+`)
+	ffmpeg := filepath.Join(t.TempDir(), "ffmpeg")
+	if err := os.WriteFile(ffmpeg, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	d := New(config.Config{YTDownloadPath: path, FFmpegPath: ffmpeg, MaxFileSize: 1024 * 1024})
+	_, err := d.DownloadMusic(context.Background(), music.Track{URL: "https://music.youtube.com/watch?v=9V4EOblFuRk"})
+	if !errors.Is(err, ErrMusicTooLong) {
+		t.Fatalf("expected ErrMusicTooLong, got %v", err)
 	}
 }

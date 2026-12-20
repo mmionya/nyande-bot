@@ -306,3 +306,100 @@ printf '%s' "${output%/*}" > "$0.directory"
 		})
 	}
 }
+
+func TestMusicCoverCropsBlackPillarboxSquare(t *testing.T) {
+	im := image.NewNRGBA(image.Rect(0, 0, 1280, 720))
+	for y := 0; y < 720; y++ {
+		for x := 0; x < 1280; x++ {
+			if x >= 280 && x < 1000 {
+				im.SetNRGBA(x, y, color.NRGBA{R: 200, G: 100, B: 60, A: 255})
+			} else {
+				im.SetNRGBA(x, y, color.NRGBA{R: 0, G: 0, B: 0, A: 255})
+			}
+		}
+	}
+	var encoded bytes.Buffer
+	if err := png.Encode(&encoded, im); err != nil {
+		t.Fatal(err)
+	}
+	cover, thumb, err := normalizeMusicCover(encoded.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	coverImg, _, err := image.Decode(bytes.NewReader(cover))
+	if err != nil {
+		t.Fatal(err)
+	}
+	thumbImg, _, err := image.Decode(bytes.NewReader(thumb))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if coverImg.Bounds().Dx() != coverImg.Bounds().Dy() || coverImg.Bounds().Dx() != 720 {
+		t.Fatalf("expected 720x720 square cover, got %dx%d", coverImg.Bounds().Dx(), coverImg.Bounds().Dy())
+	}
+	if thumbImg.Bounds().Dx() != 320 || thumbImg.Bounds().Dy() != 320 {
+		t.Fatalf("expected 320x320 square thumb, got %dx%d", thumbImg.Bounds().Dx(), thumbImg.Bounds().Dy())
+	}
+}
+
+func TestMusicDownloadEmbedsID3TagsAndCover(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg unavailable")
+	}
+	ffprobe, err := exec.LookPath("ffprobe")
+	if err != nil {
+		t.Skip("ffprobe unavailable")
+	}
+	dir := t.TempDir()
+	original := filepath.Join(dir, "original.mp3")
+	if out, err := exec.Command(ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=0.3", "-c:a", "libmp3lame", original).CombinedOutput(); err != nil {
+		t.Fatalf("test audio: %v %s", err, out)
+	}
+	originalData, err := os.ReadFile(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cover := coverPNG(t, 640, 640)
+	script := fakeYTDLPProcess(t, `output=''
+for arg in "$@"; do
+ if [ "$output" = next ]; then output="$arg"; break; fi
+ if [ "$arg" = --output ]; then output=next; fi
+done
+cp "$0.mp3" "${output%.*}.mp3"
+printf '%s' '{"title":"Bus Song","track":"Bus Song","artist":"TUYU","album":"Rain","duration":195,"thumbnail":"https://8.8.8.8/cover.png"}' > "${output%.*}.info.json"
+`)
+	if err := os.WriteFile(script+".mp3", originalData, 0600); err != nil {
+		t.Fatal(err)
+	}
+	d := New(config.Config{YTDownloadPath: script, FFmpegPath: ffmpeg, MaxFileSize: 1024 * 1024})
+	d.client.Transport = mediaRedirectTransport(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"image/png"}}, ContentLength: int64(len(cover)), Body: io.NopCloser(bytes.NewReader(cover)), Request: r}, nil
+	})
+	result, err := d.DownloadMusic(context.Background(), music.Track{URL: "https://music.youtube.com/watch?v=9V4EOblFuRk"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Title != "Bus Song" || result.Performer != "TUYU" || result.Album != "Rain" || result.Duration != 195 || result.Name != "TUYU - Bus Song.mp3" {
+		t.Fatalf("unexpected result metadata: %+v", result)
+	}
+	outPath := filepath.Join(t.TempDir(), "tagged.mp3")
+	if err := os.WriteFile(outPath, result.Data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	probe, err := exec.Command(ffprobe, "-v", "error", "-show_entries", "format_tags=title,artist,album", "-of", "json", outPath).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed struct {
+		Format struct {
+			Tags map[string]string `json:"tags"`
+		} `json:"format"`
+	}
+	if err := json.Unmarshal(probe, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if parsed.Format.Tags["title"] != "Bus Song" || parsed.Format.Tags["artist"] != "TUYU" || parsed.Format.Tags["album"] != "Rain" {
+		t.Fatalf("missing ID3 tags: %+v", parsed.Format.Tags)
+	}
+}
