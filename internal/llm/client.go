@@ -553,6 +553,7 @@ func (c *Client) CompleteJSON(ctx context.Context, systemPrompt, userPrompt stri
 	}
 	ep := c.defaultEndpoint()
 	ep.temperature = 0.2
+	ep.disableReasoning = endpointUsesOpenRouter(ep)
 	retryTokens := min(8192, max(4096, maxTokens*4))
 	for {
 		if err := ctx.Err(); err != nil {
@@ -560,6 +561,10 @@ func (c *Client) CompleteJSON(ctx context.Context, systemPrompt, userPrompt stri
 		}
 		response, err := c.completeAttemptWithEndpoint(ctx, ep, messages, nil, false, maxTokens)
 		if err != nil {
+			if ep.disableReasoning && strings.Contains(err.Error(), "LLM HTTP 400:") {
+				ep.disableReasoning = false
+				continue
+			}
 			return "", err
 		}
 		if len(response.Choices) == 0 {
@@ -586,6 +591,9 @@ func (c *Client) completeAttemptWithEndpoint(ctx context.Context, ep targetEndpo
 	payload := map[string]any{
 		"model": ep.model, "messages": messages,
 		"temperature": ep.temperature, "max_tokens": maxTokens,
+	}
+	if ep.disableReasoning {
+		payload["reasoning"] = map[string]any{"enabled": false}
 	}
 	if allowTools && len(tools) > 0 {
 		payload["tools"] = tools

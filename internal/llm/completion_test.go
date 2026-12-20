@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -241,4 +242,42 @@ func TestCompleteJSONRetriesOnLengthLimit(t *testing.T) {
 	if err != nil || out != `{"add":[],"update":[],"delete":[]}` || !reflect.DeepEqual(limits, []int{1024, 4096}) {
 		t.Fatalf("out=%q err=%v limits=%v", out, err, limits)
 	}
+
+	// Verify OpenRouter endpoints disable reasoning for CompleteJSON and fall back on HTTP 400.
+	calls := 0
+	orClient := New(config.Config{LLMEnabled: true, LLMBaseURL: "https://openrouter.ai/api/v1", LLMModel: "test", LLMTimeout: time.Second})
+	orClient.http.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		if calls == 1 {
+			reasoning, ok := body["reasoning"].(map[string]any)
+			if !ok || reasoning["enabled"] != false {
+				t.Fatalf("expected reasoning.enabled=false on OpenRouter CompleteJSON, got %#v", body["reasoning"])
+			}
+			return &http.Response{
+				StatusCode: 400,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"reasoning not supported"}}`)),
+			}, nil
+		}
+		if _, hasReasoning := body["reasoning"]; hasReasoning {
+			t.Fatalf("fallback request must omit reasoning, got %#v", body["reasoning"])
+		}
+		return &http.Response{
+			StatusCode: 200,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(`{"choices":[{"finish_reason":"stop","message":{"content":"{\"ok\":true}"}}]}`)),
+		}, nil
+	})
+	out, err = orClient.CompleteJSON(context.Background(), "sys", "usr", 1024)
+	if err != nil || out != `{"ok":true}` || calls != 2 {
+		t.Fatalf("OpenRouter CompleteJSON fallback failed: out=%q err=%v calls=%d", out, err, calls)
+	}
 }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

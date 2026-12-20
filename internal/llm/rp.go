@@ -32,12 +32,13 @@ type EndpointOverride struct {
 }
 
 type targetEndpoint struct {
-	baseURL     string
-	apiKey      string
-	model       string
-	temperature float64
-	timeout     time.Duration
-	override    bool
+	baseURL          string
+	apiKey           string
+	model            string
+	temperature      float64
+	timeout          time.Duration
+	override         bool
+	disableReasoning bool
 }
 
 type modelsResponse struct {
