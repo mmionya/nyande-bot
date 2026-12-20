@@ -23,11 +23,22 @@ func (d *Downloader) downloadYTDLP(ctx context.Context, value *url.URL) (Result,
 }
 
 func (d *Downloader) downloadYTDLPWithOptions(ctx context.Context, value *url.URL, allowPlaylist bool) (Result, error) {
-	formats := ytdlpMediaFormats(value)
 	options := []string{"--no-playlist"}
 	if allowPlaylist {
 		options = []string{"--yes-playlist", "--playlist-end", strconv.Itoa(d.cfg.MaxMediaItems)}
 	}
+	if IsYouTube(value) && !allowPlaylist && d.cfg.YTDownloadCookies == "" && d.cfg.YTDownloadBrowser == "" {
+		fastOpts := append(append([]string(nil), options...), "--extractor-args", youtubeFastExtractorArgs)
+		result, err := d.downloadYTDLPAttemptWithMode(ctx, value, youtubeFastMediaFormat(d.cfg.MaxFileSize), false, fastOpts, true)
+		if err == nil {
+			return result, nil
+		}
+		if ctx.Err() != nil || terminalDownloadError(err) || youtubeDefiniteUnavailableError(err) {
+			return Result{}, err
+		}
+		log.Printf(resources.Get("downloader.log.youtube_fast_fallback"), logutil.URL(value.String()), err)
+	}
+	formats := ytdlpMediaFormats(value)
 	canRetryProvider := IsYouTube(value)
 	tryFormat := func(format string, allowCompression bool) (Result, error) {
 		for {
@@ -72,6 +83,37 @@ func (d *Downloader) downloadYTDLPWithOptions(ctx context.Context, value *url.UR
 	return Result{}, lastErr
 }
 
+const youtubeFastExtractorArgs = "youtube:player_client=visionos;skip=hls;fetch_pot=never"
+
+// youtubeDefiniteUnavailableError returns true when YouTube unambiguously reports
+// that a video does not exist or cannot be viewed regardless of player client.
+func youtubeDefiniteUnavailableError(err error) bool {
+	if err == nil {
+		return false
+	}
+	for _, diagnostic := range extractErrorLines(err.Error()) {
+		switch {
+		case strings.Contains(diagnostic, "private video"),
+			strings.Contains(diagnostic, "video is private"),
+			strings.Contains(diagnostic, "video unavailable"),
+			strings.Contains(diagnostic, "video is unavailable"),
+			strings.Contains(diagnostic, "this video is not available"),
+			strings.Contains(diagnostic, "video has been removed"),
+			strings.Contains(diagnostic, "account associated with this video has been terminated"),
+			strings.Contains(diagnostic, "members-only"),
+			strings.Contains(diagnostic, "join this channel"),
+			strings.Contains(diagnostic, "premieres in"),
+			strings.Contains(diagnostic, "live event will begin"),
+			strings.Contains(diagnostic, "not made this video available in your country"),
+			strings.Contains(diagnostic, "blocked it in your country"),
+			strings.Contains(diagnostic, "copyright claim"),
+			strings.Contains(diagnostic, "copyright strike"):
+			return true
+		}
+	}
+	return false
+}
+
 func bgutilVersionProbeTimedOut(err error) bool {
 	if err == nil {
 		return false
@@ -88,6 +130,10 @@ func bgutilVersionProbeTimedOut(err error) bool {
 }
 
 func (d *Downloader) downloadYTDLPAttempt(ctx context.Context, value *url.URL, format string, allowCompression bool, options []string) (Result, error) {
+	return d.downloadYTDLPAttemptWithMode(ctx, value, format, allowCompression, options, false)
+}
+
+func (d *Downloader) downloadYTDLPAttemptWithMode(ctx context.Context, value *url.URL, format string, allowCompression bool, options []string, fastYouTube bool) (Result, error) {
 	isYouTube := IsYouTube(value)
 	directory, err := os.MkdirTemp("", "nyande-ytdlp-*")
 	if err != nil {
@@ -120,7 +166,11 @@ func (d *Downloader) downloadYTDLPAttempt(ctx context.Context, value *url.URL, f
 		}
 		arguments = append(arguments, "--plugin-dirs", pluginDir)
 	}
-	arguments = append(arguments, ytdlpMediaOptionsForFormat(value, format)...)
+	if fastYouTube {
+		arguments = append(arguments, "--merge-output-format", "mp4", "--concurrent-fragments", "4", "--format", format)
+	} else {
+		arguments = append(arguments, ytdlpMediaOptionsForFormat(value, format)...)
+	}
 	arguments = append(arguments, options...)
 	if d.cfg.YTDownloadCookies != "" {
 		arguments = append(arguments, "--cookies", d.cfg.YTDownloadCookies)
@@ -271,7 +321,7 @@ func ytdlpMediaOptions(value *url.URL) []string {
 func ytdlpMediaOptionsForFormat(value *url.URL, format string) []string {
 	options := []string{"--merge-output-format", "mp4"}
 	if IsYouTube(value) {
-		options = append(options, "--js-runtimes", "deno", "--recode-video", "mp4")
+		options = append(options, "--js-runtimes", "deno", "--concurrent-fragments", "4", "--recode-video", "mp4")
 	}
 	if IsInstagram(value) {
 		// Bound stalled requests and retries before trying another source.
@@ -310,6 +360,33 @@ func youtubeMediaFormat(shortSide int) string {
 		bounded("bestvideo[ext=mp4][vcodec^=avc1]") + "+bestaudio[ext=m4a]/" +
 		bounded("best[ext=mp4][vcodec^=avc1]") + "/" +
 		bounded("bestvideo") + "+bestaudio/" + bounded("best")
+}
+
+// youtubeFastMediaFormat selects the highest-resolution MP4+M4A stream (1080p down to 144p)
+// that fits within maxBytes in a single yt-dlp invocation, avoiding repeated cold starts
+// when higher-resolution renditions exceed the upload limit.
+func youtubeFastMediaFormat(maxBytes int64) string {
+	videoMax := maxBytes
+	if maxBytes > 0 {
+		audioReserve := min(int64(6*1024*1024), maxBytes/8)
+		videoMax = max(int64(1), maxBytes-audioReserve)
+	}
+	heights := []int{1080, 720, 480, 360, 240, 144}
+	parts := make([]string, 0, len(heights)*4+1)
+	sizeFilter := ""
+	progFilter := ""
+	if maxBytes > 0 {
+		sizeFilter = "[filesize<=" + strconv.FormatInt(videoMax, 10) + "]"
+		progFilter = "[filesize<=" + strconv.FormatInt(maxBytes, 10) + "]"
+	}
+	for _, height := range heights {
+		limit := strconv.Itoa(height)
+		for _, codec := range []string{"av01", "hev1", "hvc1", "avc1"} {
+			parts = append(parts, boundedVideoFormat("bestvideo[ext=mp4][vcodec^="+codec+"]"+sizeFilter, limit)+"+bestaudio[ext=m4a]")
+		}
+	}
+	parts = append(parts, boundedVideoFormat("best[ext=mp4][vcodec^=avc1]"+progFilter, "1080"))
+	return strings.Join(parts, "/")
 }
 
 func youtubeFormatFallbackError(err error) bool {

@@ -19,16 +19,23 @@ func TestYouTubeStopsUselessQualityRetries(t *testing.T) {
 		wantCalls           int
 		wantError, tooLarge bool
 	}{
-		{"unavailable", "unavailable", "unavailable", 1, true, false},
-		{"empty", "empty", "empty", 1, true, false},
-		{"network", "network", "network", 1, true, false},
+		{"fast path succeeds", "success", "success", 1, false, false},
+		{"definite unavailable stops on fast path", "video_unavailable", "video_unavailable", 1, true, false},
+		{"format unavailable falls back once", "unavailable", "unavailable", 2, true, false},
+		{"empty", "empty", "empty", 2, true, false},
+		{"network", "network", "network", 2, true, false},
 		{"lower quality succeeds", "size", "success", 2, false, false},
-		{"no smaller format", "size", "unavailable", 2, true, true},
-		{"smaller format empty", "size", "empty", 2, true, true},
-		{"all qualities too large", "size", "size", 6, true, true},
+		{"no smaller format", "size", "unavailable", 3, true, true},
+		{"smaller format empty", "size", "empty", 3, true, true},
+		{"all qualities too large", "size", "size", 7, true, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			script := scriptedYTDLP(t, test.first, test.later)
+			replies := []string{test.first, test.later}
+			if test.name == "no smaller format" || test.name == "smaller format empty" {
+				// Call 1 (fast path) fails with unavailable/size, call 2 (1080p) hits size, call 3 (720p) hits later.
+				replies = []string{"unavailable", test.first, test.later}
+			}
+			script := scriptedYTDLP(t, replies...)
 			d := New(config.Config{YTDownloadPath: script, MaxFileSize: 1024, MaxMediaItems: 1})
 			value, _ := url.Parse("https://www.youtube.com/watch?v=abcdefghijk")
 			result, err := d.downloadYTDLP(context.Background(), value)
@@ -79,6 +86,7 @@ provider_error="Command '['deno', 'run', '/root/bgutil-ytdlp-pot-provider/server
 case "$1" in
     provider) echo "ERROR: $provider_error"; exit 1 ;;
     warning) echo "WARNING: $provider_error"; echo 'ERROR: HTTP Error 403: Forbidden'; exit 1 ;;
+    video_unavailable) echo 'ERROR: [youtube] abc: Video unavailable'; exit 1 ;;
     unavailable) echo 'ERROR: Requested format is not available'; exit 1 ;;
     network) echo 'ERROR: HTTP Error 503: Service Unavailable'; exit 1 ;;
     size) echo 'File is larger than max-filesize. Aborting'; exit 0 ;;
@@ -100,11 +108,11 @@ func TestYouTubeShortsRecoverFromProviderTimeout(t *testing.T) {
 		limits  []int
 		wantErr string
 	}{
-		{"same quality succeeds", []string{"provider", "success"}, []int{1080, 1080}, ""},
-		{"smaller format after recovery", []string{"provider", "size", "success"}, []int{1080, 1080, 720}, ""},
-		{"warning with unrelated fatal error", []string{"warning"}, []int{1080}, "HTTP Error 403"},
-		{"fallback failure", []string{"provider", "unavailable"}, []int{1080, 1080}, "Requested format is not available"},
-		{"repeated provider failure", []string{"provider", "provider"}, []int{1080, 1080}, "timed out after 15.0 seconds"},
+		{"same quality succeeds", []string{"unavailable", "provider", "success"}, []int{0, 1080, 1080}, ""},
+		{"smaller format after recovery", []string{"unavailable", "provider", "size", "success"}, []int{0, 1080, 1080, 720}, ""},
+		{"warning with unrelated fatal error", []string{"unavailable", "warning"}, []int{0, 1080}, "HTTP Error 403"},
+		{"fallback failure", []string{"unavailable", "provider", "unavailable"}, []int{0, 1080, 1080}, "Requested format is not available"},
+		{"repeated provider failure", []string{"unavailable", "provider", "provider"}, []int{0, 1080, 1080}, "timed out after 15.0 seconds"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			script := scriptedYTDLP(t, tc.replies...)
@@ -129,12 +137,16 @@ func TestYouTubeShortsRecoverFromProviderTimeout(t *testing.T) {
 			}
 			for i, limit := range tc.limits {
 				format, args, ok := strings.Cut(calls[i], "\t")
+				wantFormat := youtubeMediaFormat(limit)
 				wantArgs := ""
-				if i > 0 {
+				if limit == 0 {
+					wantFormat = youtubeFastMediaFormat(1024)
+					wantArgs = youtubeFastExtractorArgs
+				} else if i > 1 {
 					wantArgs = "youtube:fetch_pot=never"
 				}
-				if !ok || format != youtubeMediaFormat(limit) || args != wantArgs {
-					t.Errorf("call %d: got format %q, extractor args %q; want %dp, %q", i+1, format, args, limit, wantArgs)
+				if !ok || format != wantFormat || args != wantArgs {
+					t.Errorf("call %d: got format %q, extractor args %q; want %q, %q", i+1, format, args, wantFormat, wantArgs)
 				}
 			}
 		})

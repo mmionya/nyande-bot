@@ -495,3 +495,25 @@ func TestFilenameFromURLAddsMissingMediaExtension(t *testing.T) {
 		})
 	}
 }
+
+func TestYouTubeFastFormatAndDefiniteUnavailable(t *testing.T) {
+	format := youtubeFastMediaFormat(50 * 1024 * 1024)
+	if !strings.Contains(format, "[filesize<=46137344]") || !strings.Contains(format, "[filesize<=52428800]") {
+		t.Fatalf("unexpected size filter in fast YouTube format: %q", format)
+	}
+	pos1080 := strings.Index(format, "[height<=1080]")
+	pos720 := strings.Index(format, "[height<=720]")
+	pos144 := strings.Index(format, "[height<=144]")
+	if pos1080 < 0 || pos720 <= pos1080 || pos144 <= pos720 {
+		t.Fatalf("fast YouTube format must order resolutions 1080 -> 720 -> ... -> 144: %q", format)
+	}
+	if !youtubeDefiniteUnavailableError(errors.New("yt-dlp failed: ERROR: [youtube] abc: Video unavailable")) {
+		t.Fatal("expected Video unavailable to stop fast-path fallback")
+	}
+	if youtubeDefiniteUnavailableError(errors.New("yt-dlp failed: ERROR: [youtube] abc: HTTP Error 403: Forbidden")) {
+		t.Fatal("HTTP 403 must still allow fallback to default YouTube client")
+	}
+	if youtubeDefiniteUnavailableError(errors.New("yt-dlp failed: ERROR: [youtube] abc: Requested format is not available")) {
+		t.Fatal("format unavailability on visionos must still allow fallback to default YouTube client")
+	}
+}

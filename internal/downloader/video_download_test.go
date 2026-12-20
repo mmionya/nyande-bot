@@ -126,8 +126,15 @@ while [ "$#" -gt 0 ]; do
     esac
     shift
 done
-mode=size
-if [ -f "$0.calls" ]; then mode=%s; fi
+mode=unavailable
+if [ -f "$0.calls" ]; then
+    count=$(wc -l < "$0.calls")
+    if [ "$count" -eq 1 ]; then
+        mode=size
+    else
+        mode=%s
+    fi
+fi
 printf '%%s %%s\n' "$limit" "$format" >> "$0.calls"
 if [ "$limit" -gt 65536 ]; then
     head -c 131072 /dev/zero > "${output%%/*}/clip.mp4"
@@ -152,7 +159,7 @@ esac
 				t.Fatal(readErr)
 			}
 			lines := strings.Split(strings.TrimSpace(string(calls)), "\n")
-			wantCalls := map[string]int{"size": 7, "success": 2, "unavailable": 3, "network": 2}[smaller]
+			wantCalls := map[string]int{"size": 8, "success": 3, "unavailable": 4, "network": 3}[smaller]
 			if len(lines) != wantCalls {
 				t.Fatalf("calls = %v, err = %v", lines, err)
 			}

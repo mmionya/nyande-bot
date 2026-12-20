@@ -516,6 +516,7 @@
   "downloader.error.vxtwitter_invalid_json": "VxTwitter invalid JSON: %w",
   "downloader.log.twitter_fallback": "[twitter] FxTwitter failed for status %s: %v; trying VxTwitter",
   "downloader.log.tiktok_fallback": "[tiktok] TikWM failed: %v; trying yt-dlp",
+  "downloader.log.youtube_fast_fallback": "[youtube] fast download failed for %s: %v; falling back to default extractor",
   "downloader.error.xiaohongshu_returned_no_public_video_url": "Xiaohongshu returned no public video URL",
   "downloader.error.xiaohongshu_returned_no_downloadable_media": "Xiaohongshu returned no downloadable media",
   "downloader.error.xiaohongshu_download_failed": "Xiaohongshu download failed: %w",
