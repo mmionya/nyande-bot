@@ -16,22 +16,25 @@ import (
 // llmChatSettings stores only chats which explicitly disabled the LLM. Chats
 // absent from the file retain the normal globally configured behavior.
 type llmChatSettings struct {
-	mu            sync.RWMutex
-	path          string
-	disabledChats map[int64]struct{}
-	rpChats       map[int64]struct{}
+	mu                  sync.RWMutex
+	path                string
+	disabledChats       map[int64]struct{}
+	rpChats             map[int64]struct{}
+	channelRepliesChats map[int64]struct{}
 }
 
 type storedLLMChatSettings struct {
-	DisabledChats []int64 `json:"disabled_chats"`
-	RPChats       []int64 `json:"rp_chats,omitempty"`
+	DisabledChats       []int64 `json:"disabled_chats"`
+	RPChats             []int64 `json:"rp_chats,omitempty"`
+	ChannelRepliesChats []int64 `json:"channel_replies_chats,omitempty"`
 }
 
 func loadLLMChatSettings(path string) (*llmChatSettings, error) {
 	settings := &llmChatSettings{
-		path:          path,
-		disabledChats: make(map[int64]struct{}),
-		rpChats:       make(map[int64]struct{}),
+		path:                path,
+		disabledChats:       make(map[int64]struct{}),
+		rpChats:             make(map[int64]struct{}),
+		channelRepliesChats: make(map[int64]struct{}),
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -61,6 +64,9 @@ func loadLLMChatSettings(path string) (*llmChatSettings, error) {
 	for _, chatID := range stored.RPChats {
 		settings.rpChats[chatID] = struct{}{}
 	}
+	for _, chatID := range stored.ChannelRepliesChats {
+		settings.channelRepliesChats[chatID] = struct{}{}
+	}
 	return settings, nil
 }
 
@@ -84,6 +90,16 @@ func (s *llmChatSettings) RPEnabled(chatID int64) bool {
 	return enabled
 }
 
+func (s *llmChatSettings) ChannelRepliesEnabled(chatID int64) bool {
+	if s == nil {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	_, enabled := s.channelRepliesChats[chatID]
+	return enabled
+}
+
 func (s *llmChatSettings) SetDisabled(chatID int64, disabled bool) error {
 	if s == nil {
 		return errors.New("LLM chat settings unavailable")
@@ -103,7 +119,7 @@ func (s *llmChatSettings) SetDisabled(chatID int64, disabled bool) error {
 	} else {
 		delete(next, chatID)
 	}
-	if err := persistLLMChatSettings(s.path, next, s.rpChats); err != nil {
+	if err := persistLLMChatSettings(s.path, next, s.rpChats, s.channelRepliesChats); err != nil {
 		return err
 	}
 	s.disabledChats = next
@@ -126,10 +142,33 @@ func (s *llmChatSettings) SetRPEnabled(chatID int64, enabled bool) error {
 	} else {
 		delete(next, chatID)
 	}
-	if err := persistLLMChatSettings(s.path, s.disabledChats, next); err != nil {
+	if err := persistLLMChatSettings(s.path, s.disabledChats, next, s.channelRepliesChats); err != nil {
 		return err
 	}
 	s.rpChats = next
+	return nil
+}
+
+func (s *llmChatSettings) SetChannelRepliesEnabled(chatID int64, enabled bool) error {
+	if s == nil {
+		return errors.New("LLM chat settings unavailable")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, wasEnabled := s.channelRepliesChats[chatID]
+	if wasEnabled == enabled {
+		return nil
+	}
+	next := copyChatSet(s.channelRepliesChats)
+	if enabled {
+		next[chatID] = struct{}{}
+	} else {
+		delete(next, chatID)
+	}
+	if err := persistLLMChatSettings(s.path, s.disabledChats, s.rpChats, next); err != nil {
+		return err
+	}
+	s.channelRepliesChats = next
 	return nil
 }
 
@@ -150,10 +189,11 @@ func sortedChatIDs(set map[int64]struct{}) []int64 {
 	return chatIDs
 }
 
-func persistLLMChatSettings(path string, disabledChats, rpChats map[int64]struct{}) error {
+func persistLLMChatSettings(path string, disabledChats, rpChats, channelRepliesChats map[int64]struct{}) error {
 	data, err := json.MarshalIndent(storedLLMChatSettings{
-		DisabledChats: sortedChatIDs(disabledChats),
-		RPChats:       sortedChatIDs(rpChats),
+		DisabledChats:       sortedChatIDs(disabledChats),
+		RPChats:             sortedChatIDs(rpChats),
+		ChannelRepliesChats: sortedChatIDs(channelRepliesChats),
 	}, "", "  ")
 	if err != nil {
 		return err

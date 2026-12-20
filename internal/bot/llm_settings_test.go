@@ -236,3 +236,41 @@ func TestLLMChatSettingsRPChatsCoexistWithDisabled(t *testing.T) {
 		t.Fatalf("toggling RP off clobbered state: rp=%t disabled=%t", reloaded2.RPEnabled(-20), reloaded2.Disabled(-10))
 	}
 }
+
+func TestLLMChatSettingsChannelRepliesCoexistAndPersist(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "llm.json")
+	s, err := loadLLMChatSettings(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var absent *llmChatSettings
+	if absent.ChannelRepliesEnabled(-10) || s.ChannelRepliesEnabled(-10) {
+		t.Fatal("channel replies must be disabled by default")
+	}
+	if err := s.SetDisabled(-10, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetRPEnabled(-20, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetChannelRepliesEnabled(-30, true); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := loadLLMChatSettings(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reloaded.ChannelRepliesEnabled(-30) || reloaded.ChannelRepliesEnabled(-10) || !reloaded.Disabled(-10) || !reloaded.RPEnabled(-20) {
+		t.Fatalf("channel replies did not persist cleanly alongside other settings")
+	}
+	if err := reloaded.SetChannelRepliesEnabled(-30, false); err != nil {
+		t.Fatal(err)
+	}
+	reloaded2, err := loadLLMChatSettings(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded2.ChannelRepliesEnabled(-30) || !reloaded2.Disabled(-10) || !reloaded2.RPEnabled(-20) {
+		t.Fatalf("toggling channel replies off clobbered state")
+	}
+}

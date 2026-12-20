@@ -15,6 +15,50 @@ func (b *Bot) llmDisabled(chatID int64) bool {
 	return b.llmConfig.Disabled(chatID)
 }
 
+func (b *Bot) channelRepliesEnabled(chatID int64) bool {
+	return b.llmConfig.ChannelRepliesEnabled(chatID)
+}
+
+func (b *Bot) configureChannels(ctx context.Context, message *telegram.Message, argument string) error {
+	respond := func(key string) error {
+		_, err := b.telegram.SendMessage(ctx, message.Chat.ID, resources.Get(key), message.MessageID, nil)
+		return err
+	}
+	if message.IsPrivate() {
+		return respond("channels.control.group_only")
+	}
+	admin, err := b.isAdmin(ctx, message)
+	if err != nil {
+		return err
+	}
+	if !admin {
+		return respond("channels.control.admin_only")
+	}
+	value := strings.ToLower(strings.TrimSpace(argument))
+	switch value {
+	case "", "status":
+		if b.channelRepliesEnabled(message.Chat.ID) {
+			return respond("channels.control.enabled")
+		}
+		return respond("channels.control.disabled")
+	case "on", "off":
+		if b.llmConfig == nil {
+			return respond("channels.control.save_failed")
+		}
+		enabled := value == "on"
+		if err := b.llmConfig.SetChannelRepliesEnabled(message.Chat.ID, enabled); err != nil {
+			return errors.Join(err, respond("channels.control.save_failed"))
+		}
+		log.Printf(resources.Get("channels.control.log_changed"), message.Chat.ID, enabled)
+		if enabled {
+			return respond("channels.control.enabled")
+		}
+		return respond("channels.control.disabled")
+	default:
+		return respond("channels.control.usage")
+	}
+}
+
 func (b *Bot) llmStatus() string {
 	if b.llm == nil || !b.llm.Enabled() {
 		if b.chatlog == nil {

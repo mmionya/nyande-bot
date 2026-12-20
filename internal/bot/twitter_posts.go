@@ -91,8 +91,18 @@ func (b *Bot) sendTwitterTextPost(ctx context.Context, message *telegram.Message
 	return sent, nil
 }
 
+func (b *Bot) translationSenderAllowed(message *telegram.Message) bool {
+	if message == nil {
+		return false
+	}
+	if message.SenderChat != nil {
+		return b.channelRepliesEnabled(message.Chat.ID) && isChannelMessage(message)
+	}
+	return message.From != nil && !message.From.IsBot
+}
+
 func (b *Bot) twitterTranslationAllowed(message *telegram.Message) bool {
-	return message != nil && message.From != nil && !message.From.IsBot && message.SenderChat == nil &&
+	return b.translationSenderAllowed(message) &&
 		!b.blockedMessage(message) && !b.silentModeration(message.Chat.ID) && !b.llmDisabled(message.Chat.ID) &&
 		b.llm != nil && b.llm.Enabled()
 }
@@ -115,7 +125,7 @@ func (b *Bot) translateCommand(ctx context.Context, message *telegram.Message, a
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if message == nil || message.From == nil || message.From.IsBot || message.SenderChat != nil || b.blockedMessage(message) || b.silentModeration(message.Chat.ID) {
+	if !b.translationSenderAllowed(message) || b.blockedMessage(message) || b.silentModeration(message.Chat.ID) {
 		return nil
 	}
 	if !b.twitterTranslationAllowed(message) {

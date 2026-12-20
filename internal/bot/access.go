@@ -10,11 +10,33 @@ import (
 	"github.com/mmionya/nyande-bot/resources"
 )
 
+func isChannelMessage(message *telegram.Message) bool {
+	if message == nil {
+		return false
+	}
+	if message.IsAutomaticForward {
+		return true
+	}
+	if message.SenderChat == nil {
+		return false
+	}
+	return message.SenderChat.Type == "channel" || (message.SenderChat.Type == "" && message.SenderChat.ID != message.Chat.ID)
+}
+
 func (b *Bot) blockedMessage(message *telegram.Message) bool {
-	// Telegram does not identify the person behind sender_chat. Allowing their
-	// requests would let a banned user switch to a channel identity to bypass bans.
-	return b.access != nil && (message.SenderChat != nil || message.From == nil ||
-		b.access.IsBanned(strconv.FormatInt(message.From.ID, 10)))
+	// Telegram does not identify the person behind sender_chat. By default,
+	// block sender_chat so a banned user cannot switch to a channel identity to
+	// bypass bans, unless an admin explicitly enabled channel replies for the chat.
+	if b.access == nil {
+		return false
+	}
+	if message.SenderChat != nil {
+		if b.channelRepliesEnabled(message.Chat.ID) && isChannelMessage(message) {
+			return false
+		}
+		return true
+	}
+	return message.From == nil || b.access.IsBanned(strconv.FormatInt(message.From.ID, 10))
 }
 
 func (b *Bot) rejectBlockedUpdate(ctx context.Context, update telegram.Update) (bool, error) {

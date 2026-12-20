@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mmionya/nyande-bot/internal/access"
 	"github.com/mmionya/nyande-bot/internal/chatlog"
 	"github.com/mmionya/nyande-bot/internal/llm"
 	"github.com/mmionya/nyande-bot/internal/telegram"
@@ -315,4 +316,134 @@ func TestLLMControlOnResumesCollectionWhenLLMGloballyDisabled(t *testing.T) {
 	if last := network.messages[len(network.messages)-1]; last != resources.Get("llm.control.global_disabled_collecting") {
 		t.Fatalf("status did not explain that collection works but the LLM is globally disabled: %q", last)
 	}
+}
+
+func TestChannelRepliesControlAndBehavior(t *testing.T) {
+	b, network := llmControlTestBot(t)
+	store, err := access.Open(filepath.Join(privateStorageDir(t), "bans.json"), []string{"1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetBanned("9", true); err != nil {
+		t.Fatal(err)
+	}
+	b.access = store
+	b.cfg.LLMTriggerWords = []string{"мяу"}
+
+	// Private chats reject /channels.
+	llmControlUpdate(t, b, llmControlMessage(1, 1, 1, "/channels on"), false)
+	if b.llmConfig.ChannelRepliesEnabled(1) {
+		t.Fatal("/channels on must not enable in private chat")
+	}
+	// Non-admin cannot change /channels in group -1.
+	llmControlUpdate(t, b, llmControlMessage(2, -1, 2, "/channels on"), false)
+	if b.llmConfig.ChannelRepliesEnabled(-1) {
+		t.Fatal("non-admin enabled channel replies")
+	}
+
+	autoForward := func(id int, chatID int64, text string) *telegram.Message {
+		return &telegram.Message{
+			MessageID:          id,
+			Chat:               telegram.Chat{ID: chatID, Type: "supergroup"},
+			From:               &telegram.User{ID: 777000, FirstName: "Telegram"},
+			SenderChat:         &telegram.Chat{ID: -100, Type: "channel", Title: "Linked Channel"},
+			IsAutomaticForward: true,
+			Text:               text,
+		}
+	}
+	asChannel := func(id int, chatID int64, text string) *telegram.Message {
+		return &telegram.Message{
+			MessageID:  id,
+			Chat:       telegram.Chat{ID: chatID, Type: "supergroup"},
+			From:       &telegram.User{ID: 136817688, IsBot: true, FirstName: "Channel"},
+			SenderChat: &telegram.Chat{ID: -200, Type: "channel", Title: "Cool Channel"},
+			Text:       text,
+		}
+	}
+
+	// Default OFF: both linked-channel auto-forwards and send-as-channel messages are ignored.
+	beforeMsgs := len(network.messages)
+	llmControlUpdate(t, b, autoForward(3, -1, "https://8.8.8.8/video.mp4"), false)
+	llmControlUpdate(t, b, asChannel(4, -1, "/ping"), false)
+	llmControlUpdate(t, b, asChannel(5, -1, "мяу привет"), false)
+	network.mu.Lock()
+	if network.videos != 0 || len(network.requests) != 0 || len(network.messages) != beforeMsgs {
+		network.mu.Unlock()
+		t.Fatalf("channel messages were not ignored while disabled: videos=%d llm=%d msgs=%d", network.videos, len(network.requests), len(network.messages)-beforeMsgs)
+	}
+	network.mu.Unlock()
+
+	// Admin enables /channels on in group -1.
+	llmControlUpdate(t, b, llmControlMessage(6, -1, 1, "/channels on"), false)
+	if !b.llmConfig.ChannelRepliesEnabled(-1) || b.llmConfig.ChannelRepliesEnabled(-2) {
+		t.Fatal("channel replies setting did not scope to group -1")
+	}
+
+	// Linked-channel auto-forward downloads supported media URL.
+	llmControlUpdate(t, b, autoForward(7, -1, "https://8.8.8.8/video.mp4"), false)
+	// Send-as-channel runs normal command (/ping) and triggers LLM with channel title.
+	beforePing := len(network.messages)
+	llmControlUpdate(t, b, asChannel(8, -1, "/ping"), false)
+	llmControlUpdate(t, b, asChannel(9, -1, "мяу привет"), false)
+	// Channel message cannot change admin settings.
+	llmControlUpdate(t, b, asChannel(10, -1, "/channels off"), false)
+	if !b.llmConfig.ChannelRepliesEnabled(-1) {
+		t.Fatal("channel identity was allowed to change /channels setting")
+	}
+	// Banned regular user remains blocked.
+	llmControlUpdate(t, b, llmControlMessage(11, -1, 9, "/ping"), false)
+	// Other group (-2) still ignores channel messages.
+	llmControlUpdate(t, b, autoForward(12, -2, "https://8.8.8.8/video.mp4"), false)
+
+	network.mu.Lock()
+	videos := network.videos
+	llmReqs := append([]string(nil), network.requests...)
+	msgDelta := len(network.messages) - beforePing
+	network.mu.Unlock()
+	if videos != 1 {
+		t.Fatalf("expected 1 video download from enabled chat channel post, got %d", videos)
+	}
+	if len(llmReqs) != 1 || !strings.Contains(llmReqs[0], "Cool Channel") {
+		t.Fatalf("expected 1 LLM request attributed to channel title, got %#v", llmReqs)
+	}
+	if strings.Contains(llmReqs[0], resources.Get("llm.prompt.owner_instruction")) {
+		t.Fatal("channel message unexpectedly received owner prompt")
+	}
+	// Expect: /ping reply + LLM answer + admin_only reply for channel's /channels off = 3 messages.
+	if msgDelta != 3 {
+		t.Fatalf("unexpected message count delta=%d, want 3", msgDelta)
+	}
+
+	// Chatlog records channel title with UserID 0 rather than @Channel_Bot's user ID.
+	archive, err := b.chatlog.Recent(context.Background(), -1, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundChannelEntry := false
+	for _, entry := range archive {
+		if entry.Text == "мяу привет" {
+			foundChannelEntry = true
+			if entry.UserID != 0 || entry.DisplayName != "Cool Channel" {
+				t.Fatalf("wrong chatlog attribution for channel message: %+v", entry)
+			}
+		}
+	}
+	if !foundChannelEntry {
+		t.Fatal("channel message was not archived in chatlog")
+	}
+
+	// Admin disables /channels off -> channel messages ignored again.
+	llmControlUpdate(t, b, llmControlMessage(13, -1, 1, "/channels off"), false)
+	if b.llmConfig.ChannelRepliesEnabled(-1) {
+		t.Fatal("admin could not disable channel replies")
+	}
+	beforeOff := len(network.messages)
+	llmControlUpdate(t, b, autoForward(14, -1, "https://8.8.8.8/video.mp4"), false)
+	llmControlUpdate(t, b, asChannel(15, -1, "/ping"), false)
+	network.mu.Lock()
+	if network.videos != 1 || len(network.messages) != beforeOff {
+		network.mu.Unlock()
+		t.Fatalf("channel messages were still processed after /channels off")
+	}
+	network.mu.Unlock()
 }

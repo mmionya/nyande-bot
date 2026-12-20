@@ -395,7 +395,9 @@ func (b *Bot) handleLLMRequest(ctx context.Context, message *telegram.Message, a
 
 	b.state.LLMCalls.Add(1)
 	userName := ""
-	if message.From != nil {
+	if message.SenderChat != nil && strings.TrimSpace(message.SenderChat.Title) != "" {
+		userName = strings.TrimSpace(message.SenderChat.Title)
+	} else if message.From != nil {
 		userName = message.From.FirstName
 	}
 	tools := []llm.Tool{b.downloadMediaTool(message), b.translationTool(message), b.createFileTool(message), b.gifTool(message, attachments, err), b.videoTool(message, attachments, err), b.reactionTool(message)}

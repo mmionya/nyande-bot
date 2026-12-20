@@ -23,7 +23,7 @@ func isGroupChat(message *telegram.Message) bool {
 }
 
 func (b *Bot) chatMemoryAvailable(message *telegram.Message) bool {
-	return b.memoryAvailable(message) && isGroupChat(message) && b.cfg.LLMChatMemoryRecall > 0
+	return b.memories != nil && isGroupChat(message) && b.cfg.LLMChatMemoryRecall > 0
 }
 
 func (b *Bot) memoryLocation() *time.Location {
@@ -650,7 +650,7 @@ func (b *Bot) memoryTools(message *telegram.Message) []llm.Tool {
 }
 
 func (b *Bot) memoryAvailable(message *telegram.Message) bool {
-	return b.memories != nil && message != nil && message.From != nil && message.From.ID != 0
+	return b.memories != nil && message != nil && message.SenderChat == nil && message.From != nil && message.From.ID != 0
 }
 
 func (b *Bot) sendMemoryMessage(ctx context.Context, message *telegram.Message, text string) error {

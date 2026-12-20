@@ -257,6 +257,7 @@ func (b *Bot) Run(ctx context.Context) error {
 		{"command": "botunban", "description": resources.Get("telegram.command.botunban")},
 		{"command": "linkdelete", "description": resources.Get("telegram.command.linkdelete")},
 		{"command": "llm", "description": resources.Get("telegram.command.llm")},
+		{"command": "channels", "description": resources.Get("telegram.command.channels")},
 		{"command": "rp", "description": resources.Get("telegram.command.rp")},
 		{"command": "permitlinks", "description": resources.Get("telegram.command.permitlinks")},
 		{"command": "revokelinks", "description": resources.Get("telegram.command.revokelinks")},
@@ -561,6 +562,10 @@ func (b *Bot) handleMessage(ctx context.Context, message *telegram.Message) (err
 			unlockMedia := b.lockUpdates(message.Chat.ID, true)
 			defer unlockMedia()
 			return b.configureLLM(ctx, message, arguments)
+		case "channels":
+			unlockMedia := b.lockUpdates(message.Chat.ID, true)
+			defer unlockMedia()
+			return b.configureChannels(ctx, message, arguments)
 		case "rp":
 			return b.configureRP(ctx, message, arguments)
 		case "ttt":
@@ -794,7 +799,12 @@ func (b *Bot) saveChatMessage(ctx context.Context, message *telegram.Message) {
 	text := strings.TrimSpace(message.ContentText())
 	var currentUserID int64
 	var username, displayName string
-	if message.From != nil {
+	if message.SenderChat != nil {
+		displayName = strings.TrimSpace(message.SenderChat.Title)
+		if displayName == "" && message.From != nil {
+			displayName = message.From.DisplayName()
+		}
+	} else if message.From != nil {
 		currentUserID = message.From.ID
 		username = message.From.Username
 		displayName = message.From.DisplayName()

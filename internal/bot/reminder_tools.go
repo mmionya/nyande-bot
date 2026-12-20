@@ -20,7 +20,7 @@ import (
 func (b *Bot) reminderTools(message *telegram.Message) []llm.Tool {
 	var tools []llm.Tool
 
-	if b.reminders != nil && message != nil {
+	if b.reminders != nil && message != nil && message.SenderChat == nil {
 		chatID := message.Chat.ID
 		userIDVal := userID(message)
 		userName := ""
