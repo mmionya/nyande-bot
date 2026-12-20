@@ -455,14 +455,54 @@ func TestNonYouTubeYTDLPOptionsDoNotForceReencode(t *testing.T) {
 	}
 }
 
-func TestYouTubeCaptionContainsOnlyTitle(t *testing.T) {
-	info := map[string]any{
-		"title":       "  Video title  ",
-		"description": "Long video description",
-		"uploader":    "Channel name",
-	}
-	if caption := ytdlpCaptionFromInfo(info, true); caption != "Video title" {
-		t.Fatalf("expected only the YouTube title, got %q", caption)
+func TestYouTubeCaptionIncludesTitleAndAuthor(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		info map[string]any
+		want string
+	}{
+		{
+			name: "title and channel with handle omits description",
+			info: map[string]any{
+				"title":       "  1 Minute Timer  ",
+				"description": "Long video description",
+				"uploader":    "Alarm Timer",
+				"uploader_id": "@AlarmTimer",
+			},
+			want: "1 Minute Timer\n\nAlarm Timer (@AlarmTimer)",
+		},
+		{
+			name: "title and channel without handle",
+			info: map[string]any{
+				"title":       "  Video title  ",
+				"description": "Long video description",
+				"uploader":    "Channel name",
+				"uploader_id": "UC1234567890",
+			},
+			want: "Video title\n\nChannel name",
+		},
+		{
+			name: "duplicate name and handle",
+			info: map[string]any{
+				"title":       "Video title",
+				"uploader":    "cool_channel",
+				"uploader_id": "@cool_channel",
+			},
+			want: "Video title\n\n@cool_channel",
+		},
+		{
+			name: "title without author",
+			info: map[string]any{
+				"title": "Video title",
+			},
+			want: "Video title",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if caption := ytdlpCaptionFromInfo(tc.info, true); caption != tc.want {
+				t.Fatalf("caption = %q, want %q", caption, tc.want)
+			}
+		})
 	}
 }
 

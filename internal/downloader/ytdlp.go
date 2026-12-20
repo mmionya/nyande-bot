@@ -451,7 +451,7 @@ func ytdlpCaptionFromInfo(info map[string]any, titleOnly bool) string {
 	title, _ := info["title"].(string)
 	title = strings.TrimSpace(title)
 	if titleOnly {
-		return title
+		return formatMediaCaption(title, youtubeAuthorFromInfo(info))
 	}
 	description, _ := info["description"].(string)
 	uploader := firstMapString(info, "uploader", "channel", "creator")
@@ -463,6 +463,18 @@ func ytdlpCaptionFromInfo(info map[string]any, titleOnly bool) string {
 		parts = append(parts, strings.TrimSpace(description))
 	}
 	return formatMediaCaption(strings.Join(parts, "\n\n"), uploader)
+}
+
+func youtubeAuthorFromInfo(info map[string]any) string {
+	name := cleanTopicChannel(firstMapString(info, "uploader", "channel", "creator"))
+	handle := strings.TrimSpace(firstMapString(info, "uploader_id"))
+	if strings.HasPrefix(handle, "@") && len(handle) > 1 {
+		if name == "" || strings.EqualFold(name, handle) || strings.EqualFold(name, strings.TrimPrefix(handle, "@")) {
+			return handle
+		}
+		return name + " (" + handle + ")"
+	}
+	return name
 }
 
 func mimeForName(name string) string {
