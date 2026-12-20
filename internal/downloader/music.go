@@ -132,6 +132,9 @@ func (d *Downloader) DownloadMusic(ctx context.Context, track music.Track) (Medi
 		"--postprocessor-args", "ExtractAudio+ffmpeg_o:-threads 1", "--match-filters", "!is_live & duration <=? 1800",
 		"--max-filesize", strconv.FormatInt(limit, 10), "--write-info-json", "--output", filepath.Join(dir, "track.%(ext)s"),
 		"--ffmpeg-location", ffmpeg)
+	if hasDownloadProgress(ctx) {
+		baseArgs = append(baseArgs, "--progress", "--newline")
+	}
 
 	parsedPage, _ := url.Parse(page)
 	useFastYouTube := parsedPage != nil && IsYouTube(parsedPage) && d.cfg.YTDownloadCookies == "" && d.cfg.YTDownloadBrowser == ""
@@ -162,7 +165,7 @@ func (d *Downloader) DownloadMusic(ctx context.Context, track music.Track) (Medi
 	path := filepath.Join(dir, "track.mp3")
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
-		if strings.Contains(strings.ToLower(string(output)), "does not pass filter") {
+		if ytdlpMatchFilterRejected(string(output)) {
 			return Media{}, ErrMusicTooLong
 		}
 		return Media{}, errors.New("extractor did not produce an MP3 track")

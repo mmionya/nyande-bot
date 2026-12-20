@@ -88,7 +88,17 @@ func (d *Downloader) downloadYTDLPWithOptions(ctx context.Context, value *url.UR
 const (
 	youtubeFastExtractorArgs        = "youtube:player_client=visionos;skip=hls;fetch_pot=never"
 	youtubeFastPotHTTPExtractorArgs = "youtube:player_client=visionos;skip=hls"
+	YouTubeMaxDuration              = 40 * time.Minute
+	youtubeMaxDurationSeconds       = int(YouTubeMaxDuration / time.Second)
 )
+
+// ErrYouTubeTooLong marks a terminal rejection for live streams or videos
+// exceeding YouTubeMaxDuration.
+var ErrYouTubeTooLong = errors.New("youtube video must be non-live and no longer than 40 minutes")
+
+func ytdlpMatchFilterRejected(output string) bool {
+	return strings.Contains(strings.ToLower(output), "does not pass filter")
+}
 
 var potHTTPServerReachable = defaultPotHTTPServerReachable
 
@@ -179,11 +189,18 @@ func (d *Downloader) downloadYTDLPAttemptWithMode(ctx context.Context, value *ur
 	if allowCompression {
 		downloadLimit = d.videoSourceLimit()
 	}
+	progressFlag := "--no-progress"
+	if hasDownloadProgress(ctx) {
+		progressFlag = "--progress"
+	}
 	arguments := []string{
-		"--ignore-config", "--no-progress", "--newline",
+		"--ignore-config", progressFlag, "--newline",
 		"--max-filesize", strconv.FormatInt(downloadLimit, 10),
 		"--write-info-json",
 		"--output", output,
+	}
+	if isYouTube {
+		arguments = append(arguments, "--match-filters", fmt.Sprintf("!is_live & duration <=? %d", youtubeMaxDurationSeconds))
 	}
 	if IsInstagram(value) {
 		pluginDir := filepath.Join(directory, "plugins")
@@ -220,6 +237,9 @@ func (d *Downloader) downloadYTDLPAttemptWithMode(ctx context.Context, value *ur
 			return Result{}, ctx.Err()
 		}
 		detail := tail(string(outputData), 3000)
+		if isYouTube && ytdlpMatchFilterRejected(detail) {
+			return Result{}, ErrYouTubeTooLong
+		}
 		if errors.Is(err, errYTDLPMediaTooLarge) || ytdlpSizeLimitOutput(detail) {
 			if allowCompression {
 				return Result{}, compressionRefusal("downloader.error.video_source_too_large", downloadLimit/(1024*1024))
@@ -318,6 +338,9 @@ func (d *Downloader) downloadYTDLPAttemptWithMode(ctx context.Context, value *ur
 		}
 	}
 	if len(items) == 0 {
+		if isYouTube && ytdlpMatchFilterRejected(string(outputData)) {
+			return Result{}, ErrYouTubeTooLong
+		}
 		if oversizedMedia || ytdlpSizeLimitOutput(string(outputData)) {
 			if allowCompression && !oversizedMedia {
 				return Result{}, compressionRefusal("downloader.error.video_source_too_large", downloadLimit/(1024*1024))

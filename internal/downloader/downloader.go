@@ -346,13 +346,14 @@ func (d *Downloader) fetchMediaWithReferer(ctx context.Context, rawURL, expected
 	if expectedKind != "" && expectedKind != kind {
 		return Media{}, fmt.Errorf(resources.Get("downloader.error.expected_received"), expectedKind, kind)
 	}
+	bodyReader := wrapProgressReadCloser(ctx, response.Body, response.ContentLength)
 	if kind == "video" && d.cfg.VideoCompressionEnabled {
-		return d.readVideoMedia(ctx, response.Body, response.ContentLength, filenameFromURL(response.Request.URL, contentType), contentType)
+		return d.readVideoMedia(ctx, bodyReader, response.ContentLength, filenameFromURL(response.Request.URL, contentType), contentType)
 	}
 	if response.ContentLength > d.cfg.MaxFileSize {
 		return Media{}, fmt.Errorf(resources.Get("downloader.error.media_is_too_large_bytes"), response.ContentLength)
 	}
-	data, err := io.ReadAll(io.LimitReader(response.Body, d.cfg.MaxFileSize+1))
+	data, err := io.ReadAll(io.LimitReader(bodyReader, d.cfg.MaxFileSize+1))
 	if err != nil {
 		return Media{}, err
 	}

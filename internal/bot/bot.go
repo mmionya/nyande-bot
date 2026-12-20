@@ -27,6 +27,8 @@ import (
 
 const silentModerationTrigger = "blahajblahajblahaj"
 
+const maxConcurrentDownloads = 3
+
 type adminKey struct {
 	ChatID int64
 	UserID int64
@@ -65,6 +67,8 @@ type Bot struct {
 	closeErr     error
 
 	updateLocks     sync.Map
+	downloadSemOnce sync.Once
+	downloadSem     chan struct{}
 	adminMu         sync.Mutex
 	adminCache      map[adminKey]adminEntry
 	tttMu           sync.Mutex
@@ -415,8 +419,10 @@ func (b *Bot) HandleUpdate(ctx context.Context, update telegram.Update) error {
 			return err
 		}
 		unlock = lock.Unlock
+	} else if mediaUpdate {
+		unlock = b.lockMediaDownload(chatID)
 	} else {
-		unlock = b.lockUpdates(chatID, mediaUpdate)
+		unlock = b.lockUpdates(chatID, false)
 	}
 	defer unlock()
 
@@ -849,21 +855,50 @@ func (b *Bot) reminderLoop(ctx context.Context) {
 	}
 }
 
-// Serialize downloads separately from conversation updates in each chat.
-// Silent activation, bans and link permissions take both, normal then media.
+// Serialize conversation updates per chat, while allowing multiple media
+// downloads to run concurrently under a shared read lock. Exclusive barriers
+// (silent activation, bans, link permissions, /llm, /channels) take the write
+// lock so they wait for all in-flight media downloads to finish first.
 func (b *Bot) lockUpdates(chatID int64, media bool) func() {
 	lock := b.updateLock(chatID, media)
 	lock.Lock()
 	return lock.Unlock
 }
 
-func (b *Bot) updateLock(chatID int64, media bool) *sync.Mutex {
+func (b *Bot) lockMediaDownload(chatID int64) func() {
+	lock := b.updateLock(chatID, true)
+	lock.RLock()
+	return lock.RUnlock
+}
+
+func (b *Bot) updateLock(chatID int64, media bool) *sync.RWMutex {
 	key := struct {
 		chatID int64
 		media  bool
 	}{chatID, media}
-	value, _ := b.updateLocks.LoadOrStore(key, &sync.Mutex{})
-	return value.(*sync.Mutex)
+	value, _ := b.updateLocks.LoadOrStore(key, &sync.RWMutex{})
+	return value.(*sync.RWMutex)
+}
+
+func (b *Bot) acquireDownloadSlot(ctx context.Context, onQueued func()) (func(), error) {
+	b.downloadSemOnce.Do(func() {
+		b.downloadSem = make(chan struct{}, maxConcurrentDownloads)
+	})
+	release := func() { <-b.downloadSem }
+	select {
+	case b.downloadSem <- struct{}{}:
+		return release, nil
+	default:
+	}
+	if onQueued != nil {
+		onQueued()
+	}
+	select {
+	case b.downloadSem <- struct{}{}:
+		return release, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 func (b *Bot) deliverReminder(ctx context.Context, r reminders.Reminder) {

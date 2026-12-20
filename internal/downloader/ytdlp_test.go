@@ -169,3 +169,71 @@ func TestYouTubeFastArgsUseLocalPotProviderWhenAvailable(t *testing.T) {
 		t.Fatalf("with pot server: got %q, want %q", got, youtubeFastPotHTTPExtractorArgs)
 	}
 }
+
+func TestYouTubeDurationLimitRejectsLongVideoWithoutFallback(t *testing.T) {
+	requirePOSIXFixture(t)
+	script := filepath.Join(t.TempDir(), "yt-dlp")
+	contents := `#!/bin/sh
+set -eu
+printf 'CALL\n' >> "$0.calls"
+printf '%s\n' "$@" >> "$0.args"
+echo '[download] abcdefghijk does not pass filter (!is_live & duration <=? 2400), skipping ..'
+exit 0
+`
+	if err := os.WriteFile(script, []byte(contents), 0700); err != nil {
+		t.Fatal(err)
+	}
+	d := New(config.Config{YTDownloadPath: script, MaxFileSize: 50 * 1024 * 1024, MaxMediaItems: 1, RetryAttempts: 3})
+	_, err := d.Download(context.Background(), "https://www.youtube.com/watch?v=abcdefghijk")
+	if !errors.Is(err, ErrYouTubeTooLong) || !terminalDownloadError(err) {
+		t.Fatalf("expected terminal ErrYouTubeTooLong, got %v", err)
+	}
+	calls, readErr := os.ReadFile(script + ".calls")
+	if readErr != nil || strings.Count(string(calls), "CALL\n") != 1 {
+		t.Fatalf("expected exactly 1 call without fallback/retry, got %q (err=%v)", string(calls), readErr)
+	}
+	args, readErr := os.ReadFile(script + ".args")
+	if readErr != nil || !strings.Contains(string(args), "!is_live & duration <=? 2400") {
+		t.Fatalf("missing 40-minute YouTube match filter in args: %q", string(args))
+	}
+}
+
+func TestYouTubeProgressCallbackReceivesPercentFromYTDLP(t *testing.T) {
+	requirePOSIXFixture(t)
+	script := filepath.Join(t.TempDir(), "yt-dlp")
+	contents := `#!/bin/sh
+set -eu
+output=''
+has_progress=0
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --output) output="$2"; shift ;;
+        --progress) has_progress=1 ;;
+    esac
+    shift
+done
+if [ "$has_progress" != "1" ]; then
+    echo "missing --progress flag" >&2
+    exit 1
+fi
+echo '[download]  50.0% of   10.00MiB at  2.00MiB/s ETA 00:02'
+echo '[download] 100% of   10.00MiB in 00:04'
+echo '[Merger] Merging formats into "clip.mp4"'
+printf mp4 > "${output%/*}/clip.mp4"
+`
+	if err := os.WriteFile(script, []byte(contents), 0700); err != nil {
+		t.Fatal(err)
+	}
+	var events []DownloadProgress
+	ctx := WithDownloadProgress(context.Background(), func(p DownloadProgress) {
+		events = append(events, p)
+	})
+	d := New(config.Config{YTDownloadPath: script, MaxFileSize: 50 * 1024 * 1024, MaxMediaItems: 1, RetryAttempts: 1})
+	res, err := d.Download(ctx, "https://www.youtube.com/watch?v=abcdefghijk")
+	if err != nil || len(res.Items) != 1 {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	if len(events) < 3 || events[0].Percent != 50 || events[len(events)-1].Phase != "processing" {
+		t.Fatalf("unexpected progress events: %+v", events)
+	}
+}

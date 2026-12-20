@@ -319,12 +319,23 @@ func (b *Bot) sendMusic(ctx context.Context, message *telegram.Message, track mu
 	replyCtx := ctx
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
 	defer cancel()
-	status, err := b.telegram.SendMessage(ctx, message.Chat.ID, resources.Get("telegram.music.downloading"), message.MessageID, nil)
+	downloadingLabel := resources.Get("telegram.music.downloading")
+	processingLabel := resources.Get("telegram.music.processing")
+	status, err := b.telegram.SendMessage(ctx, message.Chat.ID, downloadingLabel, message.MessageID, nil)
 	if err != nil {
 		return err
 	}
 	_ = b.telegram.SendChatAction(ctx, message.Chat.ID, "upload_audio")
-	audio, err := b.telegramMusic().download(ctx, track)
+	onProgress, _, stopProgress := startDownloadProgressUpdater(
+		ctx,
+		func(editCtx context.Context, text string) {
+			_ = b.telegram.EditMessageText(editCtx, message.Chat.ID, status.MessageID, text, nil)
+		},
+		downloadingLabel,
+		processingLabel,
+	)
+	audio, err := b.telegramMusic().download(downloader.WithDownloadProgress(ctx, onProgress), track)
+	stopProgress()
 	if err == nil {
 		title := firstString(audio.Title, track.Title)
 		performer := firstString(audio.Performer, track.Author)

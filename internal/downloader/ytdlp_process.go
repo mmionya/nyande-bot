@@ -31,7 +31,10 @@ func runYTDLP(ctx context.Context, executable string, arguments []string, direct
 	command.Env = append(os.Environ(), "PYTHONUNBUFFERED=1")
 	command.WaitDelay = time.Second
 	configureYTDLPProcess(command)
-	output := &ytdlpDiagnosticTail{data: make([]byte, 0, ytdlpDiagnosticLimit)}
+	output := &ytdlpDiagnosticTail{
+		data:       make([]byte, 0, ytdlpDiagnosticLimit),
+		onProgress: downloadProgressCallback(ctx),
+	}
 	command.Stdout = output
 	command.Stderr = output
 	if err := command.Start(); err != nil {
@@ -44,6 +47,7 @@ func runYTDLP(ctx context.Context, executable string, arguments []string, direct
 	for {
 		select {
 		case err := <-done:
+			output.flush()
 			if ctx.Err() != nil {
 				_ = command.Cancel()
 				return output.data, ctx.Err()
@@ -60,12 +64,14 @@ func runYTDLP(ctx context.Context, executable string, arguments []string, direct
 			cancel()
 			_ = command.Cancel()
 			<-done
+			output.flush()
 			return output.data, ctx.Err()
 		case <-ticker.C:
 			if err := checkYTDLPDiskUsage(directory, maxDiskBytes); err != nil {
 				cancel()
 				_ = command.Cancel()
 				<-done
+				output.flush()
 				return output.data, err
 			}
 		}
@@ -102,18 +108,62 @@ func checkYTDLPDiskUsage(directory string, maximum int64) error {
 
 // Stdout and Stderr share this writer, so os/exec serializes all writes.
 type ytdlpDiagnosticTail struct {
-	data []byte
+	data       []byte
+	onProgress func(DownloadProgress)
+	lineBuf    []byte
 }
 
 func (tail *ytdlpDiagnosticTail) Write(data []byte) (int, error) {
+	if tail.onProgress == nil {
+		tail.appendDiagnostic(data)
+		return len(data), nil
+	}
+	for _, b := range data {
+		if b == '\n' || b == '\r' {
+			if len(tail.lineBuf) > 0 {
+				line := string(tail.lineBuf)
+				tail.lineBuf = tail.lineBuf[:0]
+				if progress, ok := parseYTDLPProgressLine(line); ok {
+					tail.onProgress(progress)
+				}
+				if !isYTDLPDownloadProgressLine(line) {
+					tail.appendDiagnostic([]byte(line))
+					tail.appendDiagnostic([]byte{'\n'})
+				}
+			}
+			continue
+		}
+		if len(tail.lineBuf) < 4096 {
+			tail.lineBuf = append(tail.lineBuf, b)
+		}
+	}
+	return len(data), nil
+}
+
+func (tail *ytdlpDiagnosticTail) flush() {
+	if len(tail.lineBuf) == 0 {
+		return
+	}
+	line := string(tail.lineBuf)
+	tail.lineBuf = tail.lineBuf[:0]
+	if tail.onProgress != nil {
+		if progress, ok := parseYTDLPProgressLine(line); ok {
+			tail.onProgress(progress)
+		}
+	}
+	if !isYTDLPDownloadProgressLine(line) {
+		tail.appendDiagnostic([]byte(line))
+	}
+}
+
+func (tail *ytdlpDiagnosticTail) appendDiagnostic(data []byte) {
 	length := len(data)
 	if length >= ytdlpDiagnosticLimit {
 		tail.data = append(tail.data[:0], data[length-ytdlpDiagnosticLimit:]...)
-		return length, nil
+		return
 	}
 	if extra := len(tail.data) + length - ytdlpDiagnosticLimit; extra > 0 {
 		tail.data = tail.data[:copy(tail.data, tail.data[extra:])]
 	}
 	tail.data = append(tail.data, data...)
-	return length, nil
 }

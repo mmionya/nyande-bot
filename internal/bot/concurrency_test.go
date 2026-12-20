@@ -364,3 +364,91 @@ func concurrentTestBot() *Bot {
 	cfg := config.Config{LLMEnabled: true, LLMBaseURL: "https://llm.test", LLMModel: "test", LLMTimeout: 5 * time.Second, MaxFileSize: 1024, MaxMediaItems: 10, RetryAttempts: 1}
 	return &Bot{cfg: cfg, llm: llm.New(cfg), telegram: telegram.New("test"), downloader: downloader.New(cfg), state: NewState(), allowlist: &allowlist{}, media: newMediaCache(10)}
 }
+
+func TestConcurrentMediaDownloadsInSameChatDoNotBlockEachOther(t *testing.T) {
+	b := concurrentTestBot()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	slowStarted, releaseSlow := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	var workers sync.WaitGroup
+	var fastUploaded, slowUploaded atomic.Int32
+	previous := http.DefaultTransport
+	t.Cleanup(func() {
+		releaseOnce.Do(func() { close(releaseSlow) })
+		cancel()
+		workers.Wait()
+		http.DefaultTransport = previous
+	})
+	http.DefaultTransport = moderationTransport(func(r *http.Request) (*http.Response, error) {
+		body, contentType := `{"ok":true,"result":{"message_id":100}}`, "application/json"
+		switch {
+		case r.URL.Hostname() == "8.8.8.8" && r.URL.Path == "/slow.mp4":
+			close(slowStarted)
+			select {
+			case <-releaseSlow:
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
+			body, contentType = "slow-video", "video/mp4"
+		case r.URL.Hostname() == "8.8.8.8" && r.URL.Path == "/fast.mp4":
+			body, contentType = "fast-video", "video/mp4"
+		case strings.HasSuffix(r.URL.Path, "/sendVideo"):
+			data, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(data), "fast-video") {
+				fastUploaded.Add(1)
+			}
+			if strings.Contains(string(data), "slow-video") {
+				slowUploaded.Add(1)
+			}
+		case strings.HasSuffix(r.URL.Path, "/deleteMessage"):
+			body = `{"ok":true,"result":true}`
+		case strings.HasSuffix(r.URL.Path, "/sendMessage"), strings.HasSuffix(r.URL.Path, "/editMessageText"):
+		default:
+			t.Errorf("unexpected request: %s", r.URL)
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {contentType}}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	})
+
+	run := func(id int, link string) <-chan error {
+		done := make(chan error, 1)
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			done <- b.HandleUpdate(ctx, telegram.Update{Message: &telegram.Message{
+				MessageID: id, Chat: telegram.Chat{ID: -10, Type: "supergroup"}, From: &telegram.User{ID: 2}, Text: link,
+			}})
+		}()
+		return done
+	}
+
+	slow := run(1, "https://8.8.8.8/slow.mp4")
+	select {
+	case <-slowStarted:
+	case <-ctx.Done():
+		t.Fatal("slow download did not start")
+	}
+	fast := run(2, "https://8.8.8.8/fast.mp4")
+	select {
+	case err := <-fast:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("second media download in the same chat was blocked by the first download")
+	}
+	if fastUploaded.Load() != 1 || slowUploaded.Load() != 0 {
+		t.Fatalf("expected fast upload before slow finished: fast=%d slow=%d", fastUploaded.Load(), slowUploaded.Load())
+	}
+	releaseOnce.Do(func() { close(releaseSlow) })
+	select {
+	case err := <-slow:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("slow download did not finish")
+	}
+	if slowUploaded.Load() != 1 {
+		t.Fatalf("slow upload missing: %d", slowUploaded.Load())
+	}
+}
