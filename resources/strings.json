@@ -839,7 +839,7 @@
   "channels.control.group_only": "Эта настройка доступна только в группах.",
   "channels.control.admin_only": "Менять настройку ответов на сообщения с канала могут только администраторы.",
   "channels.control.usage": "Использование: /channels [on|off]\n/channels — показать состояние\n/channels on — разрешить ответы на сообщения с канала в этом чате\n/channels off — игнорировать сообщения с канала",
-  "channels.control.enabled": "Ответы на сообщения с канала включены в этом чате.",
+  "channels.control.enabled": "Ответы на сообщения с канала включены в этом чате. Выключить: /channels off.",
   "channels.control.disabled": "Ответы на сообщения с канала выключены в этом чате. Включить: /channels on.",
   "channels.control.save_failed": "Не удалось сохранить настройку ответов на канал. Попробуй ещё раз.",
   "channels.control.log_changed": "[bot] channel replies chat=%d enabled=%t",

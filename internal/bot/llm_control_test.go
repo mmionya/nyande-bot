@@ -331,14 +331,14 @@ func TestChannelRepliesControlAndBehavior(t *testing.T) {
 	b.cfg.LLMTriggerWords = []string{"мяу"}
 
 	// Private chats reject /channels.
-	llmControlUpdate(t, b, llmControlMessage(1, 1, 1, "/channels on"), false)
-	if b.llmConfig.ChannelRepliesEnabled(1) {
-		t.Fatal("/channels on must not enable in private chat")
+	llmControlUpdate(t, b, llmControlMessage(1, 1, 1, "/channels off"), false)
+	if !b.llmConfig.ChannelRepliesEnabled(1) {
+		t.Fatal("/channels off must not change setting in private chat")
 	}
 	// Non-admin cannot change /channels in group -1.
-	llmControlUpdate(t, b, llmControlMessage(2, -1, 2, "/channels on"), false)
-	if b.llmConfig.ChannelRepliesEnabled(-1) {
-		t.Fatal("non-admin enabled channel replies")
+	llmControlUpdate(t, b, llmControlMessage(2, -1, 2, "/channels off"), false)
+	if !b.llmConfig.ChannelRepliesEnabled(-1) {
+		t.Fatal("non-admin disabled channel replies")
 	}
 
 	autoForward := func(id int, chatID int64, text string) *telegram.Message {
@@ -361,39 +361,18 @@ func TestChannelRepliesControlAndBehavior(t *testing.T) {
 		}
 	}
 
-	// Default OFF: both linked-channel auto-forwards and send-as-channel messages are ignored.
-	beforeMsgs := len(network.messages)
+	// Default ON: linked-channel auto-forwards and send-as-channel messages are processed.
 	llmControlUpdate(t, b, autoForward(3, -1, "https://8.8.8.8/video.mp4"), false)
+	beforePing := len(network.messages)
 	llmControlUpdate(t, b, asChannel(4, -1, "/ping"), false)
 	llmControlUpdate(t, b, asChannel(5, -1, "мяу привет"), false)
-	network.mu.Lock()
-	if network.videos != 0 || len(network.requests) != 0 || len(network.messages) != beforeMsgs {
-		network.mu.Unlock()
-		t.Fatalf("channel messages were not ignored while disabled: videos=%d llm=%d msgs=%d", network.videos, len(network.requests), len(network.messages)-beforeMsgs)
-	}
-	network.mu.Unlock()
-
-	// Admin enables /channels on in group -1.
-	llmControlUpdate(t, b, llmControlMessage(6, -1, 1, "/channels on"), false)
-	if !b.llmConfig.ChannelRepliesEnabled(-1) || b.llmConfig.ChannelRepliesEnabled(-2) {
-		t.Fatal("channel replies setting did not scope to group -1")
-	}
-
-	// Linked-channel auto-forward downloads supported media URL.
-	llmControlUpdate(t, b, autoForward(7, -1, "https://8.8.8.8/video.mp4"), false)
-	// Send-as-channel runs normal command (/ping) and triggers LLM with channel title.
-	beforePing := len(network.messages)
-	llmControlUpdate(t, b, asChannel(8, -1, "/ping"), false)
-	llmControlUpdate(t, b, asChannel(9, -1, "мяу привет"), false)
 	// Channel message cannot change admin settings.
-	llmControlUpdate(t, b, asChannel(10, -1, "/channels off"), false)
+	llmControlUpdate(t, b, asChannel(6, -1, "/channels off"), false)
 	if !b.llmConfig.ChannelRepliesEnabled(-1) {
 		t.Fatal("channel identity was allowed to change /channels setting")
 	}
 	// Banned regular user remains blocked.
-	llmControlUpdate(t, b, llmControlMessage(11, -1, 9, "/ping"), false)
-	// Other group (-2) still ignores channel messages.
-	llmControlUpdate(t, b, autoForward(12, -2, "https://8.8.8.8/video.mp4"), false)
+	llmControlUpdate(t, b, llmControlMessage(7, -1, 9, "/ping"), false)
 
 	network.mu.Lock()
 	videos := network.videos
@@ -401,7 +380,7 @@ func TestChannelRepliesControlAndBehavior(t *testing.T) {
 	msgDelta := len(network.messages) - beforePing
 	network.mu.Unlock()
 	if videos != 1 {
-		t.Fatalf("expected 1 video download from enabled chat channel post, got %d", videos)
+		t.Fatalf("expected 1 video download from default-enabled channel post, got %d", videos)
 	}
 	if len(llmReqs) != 1 || !strings.Contains(llmReqs[0], "Cool Channel") {
 		t.Fatalf("expected 1 LLM request attributed to channel title, got %#v", llmReqs)
@@ -432,18 +411,42 @@ func TestChannelRepliesControlAndBehavior(t *testing.T) {
 		t.Fatal("channel message was not archived in chatlog")
 	}
 
-	// Admin disables /channels off -> channel messages ignored again.
-	llmControlUpdate(t, b, llmControlMessage(13, -1, 1, "/channels off"), false)
-	if b.llmConfig.ChannelRepliesEnabled(-1) {
-		t.Fatal("admin could not disable channel replies")
+	// Admin disables /channels off in group -1 only -> channel messages ignored in -1, still active in -2.
+	llmControlUpdate(t, b, llmControlMessage(8, -1, 1, "/channels off"), false)
+	if b.llmConfig.ChannelRepliesEnabled(-1) || !b.llmConfig.ChannelRepliesEnabled(-2) {
+		t.Fatal("/channels off did not scope to group -1")
 	}
 	beforeOff := len(network.messages)
-	llmControlUpdate(t, b, autoForward(14, -1, "https://8.8.8.8/video.mp4"), false)
-	llmControlUpdate(t, b, asChannel(15, -1, "/ping"), false)
+	llmControlUpdate(t, b, autoForward(9, -1, "https://8.8.8.8/video.mp4"), false)
+	llmControlUpdate(t, b, asChannel(10, -1, "/ping"), false)
+	llmControlUpdate(t, b, asChannel(11, -1, "мяу привет"), false)
 	network.mu.Lock()
-	if network.videos != 1 || len(network.messages) != beforeOff {
+	if network.videos != 1 || len(network.requests) != 1 || len(network.messages) != beforeOff {
 		network.mu.Unlock()
 		t.Fatalf("channel messages were still processed after /channels off")
+	}
+	network.mu.Unlock()
+
+	// Other group (-2) still processes channel messages by default.
+	llmControlUpdate(t, b, autoForward(12, -2, "https://8.8.8.8/video.mp4"), false)
+	network.mu.Lock()
+	if network.videos != 2 {
+		network.mu.Unlock()
+		t.Fatalf("other group lost default-on channel replies: videos=%d", network.videos)
+	}
+	network.mu.Unlock()
+
+	// Admin re-enables /channels on in group -1.
+	llmControlUpdate(t, b, llmControlMessage(13, -1, 1, "/channels on"), false)
+	if !b.llmConfig.ChannelRepliesEnabled(-1) {
+		t.Fatal("admin could not re-enable channel replies")
+	}
+	beforeReenable := len(network.messages)
+	llmControlUpdate(t, b, asChannel(14, -1, "/ping"), false)
+	network.mu.Lock()
+	if len(network.messages) != beforeReenable+1 {
+		network.mu.Unlock()
+		t.Fatalf("channel replies did not resume after /channels on")
 	}
 	network.mu.Unlock()
 }

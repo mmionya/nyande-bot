@@ -11,7 +11,7 @@ import (
 )
 
 func isChannelMessage(message *telegram.Message) bool {
-	if message == nil {
+	if message == nil || !isGroupChat(message) {
 		return false
 	}
 	if message.IsAutomaticForward {
@@ -24,9 +24,8 @@ func isChannelMessage(message *telegram.Message) bool {
 }
 
 func (b *Bot) blockedMessage(message *telegram.Message) bool {
-	// Telegram does not identify the person behind sender_chat. By default,
-	// block sender_chat so a banned user cannot switch to a channel identity to
-	// bypass bans, unless an admin explicitly enabled channel replies for the chat.
+	// Channel messages in groups are allowed by default unless disabled per chat
+	// with /channels off. Other sender_chat identities remain blocked.
 	if b.access == nil {
 		return false
 	}
