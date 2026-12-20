@@ -83,12 +83,12 @@ func TestTranslationToolResolvesReplyAndOnlyFetchesPostMetadata(t *testing.T) {
 			fetch := kind != "reply-text" && kind != "reply-caption" && kind != "explicit-text"
 			b, _ := newTwitterPostsUnitBot(t, func(r *http.Request, call twitterPostsUnitCall) (int, string) {
 				switch r.URL.Hostname() {
-				case "api.fxtwitter.com":
+				case "api.vxtwitter.com":
 					metadata++
-					if r.URL.Path != "/status/123" {
+					if r.URL.Path != "/Twitter/status/123" {
 						t.Fatalf("wrong post: %s", r.URL.Path)
 					}
-					return 200, `{"code":200,"tweet":{"id":"123","text":"Complete post","url":"https://x.com/user/status/123","author":{"name":"Author","screen_name":"user"},"media":{"videos":[{"url":"https://video.twimg.com/do-not-download.mp4"}]}}}`
+					return 200, `{"tweetID":"123","text":"Complete post","user_name":"Author","user_screen_name":"user","hasMedia":true,"media_extended":[{"url":"https://video.twimg.com/do-not-download.mp4","type":"video"}]}`
 				case "llm.test":
 					model++
 					source := "Reply **text**\n\n  code"
@@ -219,10 +219,10 @@ func TestTranslationToolRechecksPolicyAndCancellationAfterNetwork(t *testing.T) 
 				defer cancel()
 				var b *Bot
 				b, _ = newTwitterPostsUnitBot(t, func(r *http.Request, call twitterPostsUnitCall) (int, string) {
-					if r.URL.Hostname() == "api.fxtwitter.com" && stage == "model" {
-						return 200, `{"code":200,"tweet":{"id":"123","text":"Original"}}`
+					if r.URL.Hostname() == "api.vxtwitter.com" && stage == "model" {
+						return 200, `{"tweetID":"123","text":"Original"}`
 					}
-					if (stage == "metadata" && r.URL.Hostname() != "api.fxtwitter.com") || (stage == "model" && r.URL.Hostname() != "llm.test") {
+					if (stage == "metadata" && r.URL.Hostname() != "api.vxtwitter.com") || (stage == "model" && r.URL.Hostname() != "llm.test") {
 						t.Fatalf("unexpected request after policy change: %s", call.Method)
 					}
 					if stop == "disabled" {
@@ -231,7 +231,7 @@ func TestTranslationToolRechecksPolicyAndCancellationAfterNetwork(t *testing.T) 
 						cancel()
 					}
 					if stage == "metadata" {
-						return 200, `{"code":200,"tweet":{"id":"123","text":"Original"}}`
+						return 200, `{"tweetID":"123","text":"Original"}`
 					}
 					return 200, `{"choices":[{"message":{"content":"Перевод"}}]}`
 				})

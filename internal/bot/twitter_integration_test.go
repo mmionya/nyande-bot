@@ -66,17 +66,18 @@ func twitterIntegrationBot(t *testing.T, postText string) (*Bot, *twitterIntegra
 		defer network.mu.Unlock()
 		body, mime, code := `{"ok":true,"result":true}`, "application/json", http.StatusOK
 		switch r.URL.Hostname() {
-		case "api.fxtwitter.com":
+		case "api.vxtwitter.com":
 			network.fxCalls++
-			if r.URL.Path != "/status/"+twitterIntegrationID {
+			if r.URL.Path != "/Twitter/status/"+twitterIntegrationID {
 				t.Errorf("unexpected metadata endpoint: %s", r.URL.Path)
 			}
-			tweet := map[string]any{"id": twitterIntegrationID, "text": network.postText,
-				"author": map[string]string{"name": "Cat author", "screen_name": "cat"}}
+			tweet := map[string]any{"tweetID": twitterIntegrationID, "text": network.postText,
+				"user_name": "Cat author", "user_screen_name": "cat"}
 			if network.media {
-				tweet["media"] = map[string]any{"videos": []map[string]string{{"url": "https://video.twimg.com/mock.mp4"}}}
+				tweet["hasMedia"] = true
+				tweet["media_extended"] = []map[string]string{{"type": "video", "url": "https://video.twimg.com/mock.mp4"}}
 			}
-			data, err := json.Marshal(map[string]any{"code": 200, "tweet": tweet})
+			data, err := json.Marshal(tweet)
 			if err != nil {
 				t.Error(err)
 			}

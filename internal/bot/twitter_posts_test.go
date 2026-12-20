@@ -110,12 +110,12 @@ func TestTwitterTranslateReplyMarkupFetchesOnlyMetadata(t *testing.T) {
 	metadata, model := 0, 0
 	b, calls := newTwitterPostsUnitBot(t, func(r *http.Request, call twitterPostsUnitCall) (int, string) {
 		switch r.URL.Hostname() {
-		case "api.fxtwitter.com":
+		case "api.vxtwitter.com":
 			metadata++
-			if r.URL.Path != "/status/123" {
+			if r.URL.Path != "/Twitter/status/123" {
 				t.Errorf("unexpected metadata endpoint: %s", r.URL.Path)
 			}
-			return 200, `{"code":200,"tweet":{"id":"123","text":"complete original text","url":"https://x.com/user/status/123","author":{"name":"Author","screen_name":"user"},"media":{"videos":[{"url":"https://video.twimg.com/do-not-download.mp4"}]}}}`
+			return 200, `{"tweetID":"123","text":"complete original text","user_name":"Author","user_screen_name":"user","hasMedia":true,"media_extended":[{"type":"video","url":"https://video.twimg.com/do-not-download.mp4"}]}`
 		case "llm.test":
 			model++
 			encoded, _ := json.Marshal(call.Body)
@@ -225,12 +225,12 @@ func TestTwitterTranslateCallbackUsesClickerAndAcknowledgesBeforeFetch(t *testin
 	acknowledged, fetched, translated := false, false, false
 	b, calls := newTwitterPostsUnitBot(t, func(r *http.Request, call twitterPostsUnitCall) (int, string) {
 		switch r.URL.Hostname() {
-		case "api.fxtwitter.com":
+		case "api.vxtwitter.com":
 			if !acknowledged {
 				t.Error("callback was not acknowledged before source request")
 			}
 			fetched = true
-			return 200, `{"code":200,"tweet":{"id":"123","text":"Original","url":"https://x.com/user/status/123"}}`
+			return 200, `{"tweetID":"123","text":"Original"}`
 		case "llm.test":
 			translated = true
 			return 200, `{"choices":[{"message":{"content":"Перевод"}}]}`

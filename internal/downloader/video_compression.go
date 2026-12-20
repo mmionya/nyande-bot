@@ -270,7 +270,7 @@ func (d *Downloader) encodeCompressedVideo(ctx context.Context, input, output st
 		"-threads", "1", "-filter_threads", "1", "-protocol_whitelist", "file,pipe", "-format_whitelist", compressionInputFormats, "-i", input,
 		"-map", "0:" + strconv.Itoa(video.videoIndex), "-map", "0:a:0?", "-sn", "-dn",
 		"-map_metadata", "-1", "-map_chapters", "-1", "-vf", filter, "-fpsmax", "30",
-		"-c:v", "libx264", "-preset", "fast", "-pix_fmt", "yuv420p", "-threads", "1",
+		"-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-threads", "1",
 		"-b:v", strconv.FormatInt(videoBitrate, 10), "-maxrate", strconv.FormatInt(videoBitrate, 10),
 		"-bufsize", strconv.FormatInt(videoBitrate*2, 10)}
 	if video.hasAudio {

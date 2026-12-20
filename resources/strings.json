@@ -514,7 +514,7 @@
   "downloader.error.fxtwitter_returned_no_trusted_media": "FxTwitter returned no trusted media",
   "downloader.error.vxtwitter_http": "VxTwitter HTTP %d",
   "downloader.error.vxtwitter_invalid_json": "VxTwitter invalid JSON: %w",
-  "downloader.log.twitter_fallback": "[twitter] FxTwitter failed for status %s: %v; trying VxTwitter",
+  "downloader.log.twitter_fallback": "[twitter] primary API failed for status %s: %v; trying fallback",
   "downloader.log.tiktok_fallback": "[tiktok] TikWM failed: %v; trying yt-dlp",
   "downloader.log.youtube_fast_fallback": "[youtube] fast download failed for %s: %v; falling back to default extractor",
   "downloader.error.xiaohongshu_returned_no_public_video_url": "Xiaohongshu returned no public video URL",

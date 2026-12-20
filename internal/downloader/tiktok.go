@@ -138,32 +138,63 @@ func (d *Downloader) downloadTikWM(ctx context.Context, value *url.URL) (Result,
 		if len(candidates) == 0 {
 			return Result{}, errors.New(resources.Get("tiktok.error.no_media"))
 		}
-		var videoErr error
-		var validCandidate bool
+		parsedCandidates := make([]string, 0, len(candidates))
 		for _, raw := range candidates {
-			parsed, ok := parseTikWMURL(raw)
-			if !ok {
-				continue
+			if parsed, ok := parseTikWMURL(raw); ok {
+				parsedCandidates = append(parsedCandidates, parsed.String())
 			}
-			validCandidate = true
-			item, err := d.fetchMedia(ctx, parsed.String(), "video")
-			if err != nil {
-				if ctx.Err() != nil || errors.Is(err, publichttp.ErrUnsafeAddress) {
+		}
+		if len(parsedCandidates) == 0 {
+			return Result{}, errors.New(resources.Get("downloader.error.tikwm_returned_no_valid_media_urls"))
+		}
+		// Prefer a lower-bitrate rendition that fits MaxFileSize directly over
+		// spending minutes compressing an oversized HD rendition on a small CPU.
+		var videoErr error
+		compressCandidates := parsedCandidates
+		if d.cfg.VideoCompressionEnabled && len(parsedCandidates) > 1 {
+			noCompressCfg := d.cfg
+			noCompressCfg.VideoCompressionEnabled = false
+			noCompress := &Downloader{cfg: noCompressCfg, client: d.client}
+			compressCandidates = nil
+			for _, candidate := range parsedCandidates {
+				item, err := noCompress.fetchMedia(ctx, candidate, "video")
+				if err != nil {
+					if ctx.Err() != nil || errors.Is(err, publichttp.ErrUnsafeAddress) {
+						return Result{}, err
+					}
+					lower := strings.ToLower(err.Error())
+					if strings.Contains(lower, "too large") || strings.Contains(lower, "exceeds") {
+						compressCandidates = append(compressCandidates, candidate)
+					}
+					videoErr = errors.Join(videoErr, err)
+					continue
+				}
+				items, err = d.appendMedia(items, item)
+				if err != nil {
 					return Result{}, err
 				}
-				videoErr = errors.Join(videoErr, err)
-				continue
+				break
 			}
-			items, err = d.appendMedia(items, item)
-			if err != nil {
-				return Result{}, err
+		}
+		if len(items) == 0 && len(compressCandidates) > 0 {
+			videoErr = nil
+			for _, candidate := range compressCandidates {
+				item, err := d.fetchMedia(ctx, candidate, "video")
+				if err != nil {
+					if ctx.Err() != nil || errors.Is(err, publichttp.ErrUnsafeAddress) {
+						return Result{}, err
+					}
+					videoErr = errors.Join(videoErr, err)
+					continue
+				}
+				items, err = d.appendMedia(items, item)
+				if err != nil {
+					return Result{}, err
+				}
+				break
 			}
-			break
 		}
 		if len(items) == 0 {
-			if !validCandidate {
-				return Result{}, errors.New(resources.Get("downloader.error.tikwm_returned_no_valid_media_urls"))
-			}
 			return Result{}, videoErr
 		}
 	}

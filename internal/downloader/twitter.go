@@ -20,6 +20,7 @@ import (
 )
 
 const fxTwitterAttemptTimeout = 10 * time.Second
+const vxTwitterAttemptTimeout = 8 * time.Second
 
 var twitterPathPattern = regexp.MustCompile(`(?i)^/([a-z0-9_]+|i/web)/status/([1-9][0-9]*)(?:/(?:photo|video)/[1-9][0-9]*)?/?$`)
 
@@ -114,20 +115,9 @@ func (d *Downloader) fetchTwitterPost(ctx context.Context, canonical, id string)
 	if err := ctx.Err(); err != nil {
 		return Post{}, twitterPostMedia{}, err
 	}
-	fxCtx, cancel := context.WithTimeout(ctx, fxTwitterAttemptTimeout)
-	post, media, fxErr := d.fetchFxTwitterPost(fxCtx, canonical, id)
+	vxCtx, cancel := context.WithTimeout(ctx, vxTwitterAttemptTimeout)
+	vxPost, vxMedia, vxErr := d.fetchVxTwitterPost(vxCtx, canonical, id)
 	cancel()
-	if fxErr == nil {
-		return post, media, nil
-	}
-	if ctx.Err() != nil {
-		return Post{}, twitterPostMedia{}, ctx.Err()
-	}
-	if errors.Is(fxErr, publichttp.ErrUnsafeAddress) {
-		return Post{}, twitterPostMedia{}, fxErr
-	}
-	log.Printf(resources.Get("downloader.log.twitter_fallback"), id, fxErr)
-	vxPost, vxMedia, vxErr := d.fetchVxTwitterPost(ctx, canonical, id)
 	if vxErr == nil {
 		return vxPost, vxMedia, nil
 	}
@@ -137,7 +127,20 @@ func (d *Downloader) fetchTwitterPost(ctx context.Context, canonical, id string)
 	if errors.Is(vxErr, publichttp.ErrUnsafeAddress) {
 		return Post{}, twitterPostMedia{}, vxErr
 	}
-	return Post{}, twitterPostMedia{}, errors.Join(fxErr, vxErr)
+	log.Printf(resources.Get("downloader.log.twitter_fallback"), id, vxErr)
+	fxCtx, fxCancel := context.WithTimeout(ctx, fxTwitterAttemptTimeout)
+	fxPost, fxMedia, fxErr := d.fetchFxTwitterPost(fxCtx, canonical, id)
+	fxCancel()
+	if fxErr == nil {
+		return fxPost, fxMedia, nil
+	}
+	if ctx.Err() != nil {
+		return Post{}, twitterPostMedia{}, ctx.Err()
+	}
+	if errors.Is(fxErr, publichttp.ErrUnsafeAddress) {
+		return Post{}, twitterPostMedia{}, fxErr
+	}
+	return Post{}, twitterPostMedia{}, errors.Join(vxErr, fxErr)
 }
 
 func (d *Downloader) fetchFxTwitterPost(ctx context.Context, canonical, id string) (Post, twitterPostMedia, error) {

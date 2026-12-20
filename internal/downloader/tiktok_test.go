@@ -102,6 +102,40 @@ func TestDownloadTikTokFallbacksQualityAndRetriesRateLimit(t *testing.T) {
 		}
 	})
 
+	t.Run("oversized HDPlay prefers Play without compression", func(t *testing.T) {
+		d := New(config.Config{
+			RetryAttempts:           1,
+			MaxMediaItems:           1,
+			MaxFileSize:             16,
+			VideoCompressionEnabled: true,
+			VideoMaxSourceSize:      1024,
+			FFprobePath:             filepath.Join(t.TempDir(), "missing-ffprobe"),
+			YTDownloadPath:          filepath.Join(t.TempDir(), "missing-yt-dlp"),
+		})
+		d.client.Transport = mediaRedirectTransport(func(request *http.Request) (*http.Response, error) {
+			switch request.URL.String() {
+			case "https://www.tikwm.com/api/":
+				body := `{"code":0,"data":{"title":"Large HD","hdplay":"https://8.8.8.8/hd.mp4","play":"https://8.8.8.8/sd.mp4"}}`
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
+			case "https://8.8.8.8/hd.mp4":
+				oversized := strings.Repeat("x", 64)
+				return &http.Response{StatusCode: http.StatusOK, ContentLength: int64(len(oversized)), Header: http.Header{"Content-Type": {"video/mp4"}}, Body: io.NopCloser(strings.NewReader(oversized)), Request: request}, nil
+			case "https://8.8.8.8/sd.mp4":
+				return &http.Response{StatusCode: http.StatusOK, ContentLength: 8, Header: http.Header{"Content-Type": {"video/mp4"}}, Body: io.NopCloser(strings.NewReader("sd-video")), Request: request}, nil
+			default:
+				t.Fatalf("unexpected request: %s", request.URL)
+				return nil, nil
+			}
+		})
+		result, err := d.Download(context.Background(), "https://vt.tiktok.com/ZSGbHWGBt/")
+		if err != nil {
+			t.Fatalf("expected SD Play without touching compression/ffprobe, got %v", err)
+		}
+		if len(result.Items) != 1 || string(result.Items[0].Data) != "sd-video" {
+			t.Fatalf("unexpected result: %+v", result)
+		}
+	})
+
 	t.Run("Free Api Limit is retried and preserves error when yt-dlp unavailable", func(t *testing.T) {
 		d := New(config.Config{RetryAttempts: 1, MaxMediaItems: 1, MaxFileSize: 1024, YTDownloadPath: filepath.Join(t.TempDir(), "missing-yt-dlp")})
 		apiCalls := 0

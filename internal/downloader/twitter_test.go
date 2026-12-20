@@ -31,12 +31,12 @@ func twitterTestDownloader(t *testing.T, body string) (*Downloader, *int) {
 
 func TestTwitterTextPostsKeepFullTextAndAttribution(t *testing.T) {
 	full := "First &amp; second\n\n" + strings.Repeat("длинный текст ", 150)
-	for _, media := range []string{"", `,"media":null`, `,"media":{}`, `,"media":{"photos":[],"videos":[]}`} {
+	for _, media := range []string{"", `,"hasMedia":false`, `,"media_extended":[]`, `,"mediaURLs":[]`} {
 		encoded, err := json.Marshal(full)
 		if err != nil {
 			t.Fatal(err)
 		}
-		body := `{"code":200,"tweet":{"id":"123","text":` + string(encoded) + `,"author":{"name":"Alice &amp; Bob","screen_name":"alice"}` + media + `}}`
+		body := `{"tweetID":"123","text":` + string(encoded) + `,"user_name":"Alice &amp; Bob","user_screen_name":"alice"` + media + `}`
 		d, calls := twitterTestDownloader(t, body)
 		result, err := d.Download(context.Background(), "https://twitter.com/alice/status/123?s=20#fragment")
 		if err != nil || len(result.Items) != 0 || result.Post == nil || *calls != 1 {
@@ -55,7 +55,7 @@ func TestTwitterTextPostsKeepFullTextAndAttribution(t *testing.T) {
 }
 
 func TestTwitterPostMetadataDoesNotDownloadMedia(t *testing.T) {
-	d, calls := twitterTestDownloader(t, `{"code":200,"tweet":{"id":"123","text":"Translate this","author":{"screen_name":"alice"},"media":{"videos":[{"url":"https://video.twimg.com/movie.mp4"}]}}}`)
+	d, calls := twitterTestDownloader(t, `{"tweetID":"123","text":"Translate this","user_screen_name":"alice","hasMedia":true,"media_extended":[{"type":"video","url":"https://video.twimg.com/movie.mp4"}]}`)
 	post, err := d.TwitterPost(context.Background(), "https://x.com/i/status/123")
 	if err != nil || post.Text != "Translate this" || post.Author != "(@alice)" || post.URL != "https://x.com/i/status/123" || *calls != 1 {
 		t.Fatalf("post=%+v calls=%d err=%v", post, *calls, err)
@@ -121,8 +121,8 @@ func TestTwitterAnimationDownloadPreservesVideoValidationAndLimits(t *testing.T)
 			mediaCalls := 0
 			d.client.Transport = mediaRedirectTransport(func(r *http.Request) (*http.Response, error) {
 				body, contentType := "video bytes", test.contentType
-				if r.URL.Hostname() == "api.fxtwitter.com" {
-					body = `{"code":200,"tweet":{"id":"123","media":{"videos":[{"url":"` + mediaURL.String() + `","type":"` + test.mediaType + `"}]}}}`
+				if r.URL.Hostname() == "api.vxtwitter.com" {
+					body = `{"tweetID":"123","hasMedia":true,"media_extended":[{"url":"` + mediaURL.String() + `","type":"` + test.mediaType + `"}]}`
 					contentType = "application/json"
 				} else if r.URL.String() == mediaURL.String() {
 					mediaCalls++
@@ -155,7 +155,7 @@ func TestTwitterPostCanonicalURLs(t *testing.T) {
 		{"https://x.com/i/status/123", "https://x.com/i/status/123"},
 	} {
 		t.Run(test.raw, func(t *testing.T) {
-			d, calls := twitterTestDownloader(t, `{"code":200,"tweet":{"id":"123","text":"A post"}}`)
+			d, calls := twitterTestDownloader(t, `{"tweetID":"123","text":"A post"}`)
 			post, err := d.TwitterPost(context.Background(), test.raw)
 			if err != nil || post.URL != test.canonical || *calls != 1 {
 				t.Fatalf("post=%+v calls=%d err=%v", post, *calls, err)
@@ -210,9 +210,9 @@ func TestTwitterMediaDownloadAndFailures(t *testing.T) {
 		metadata, media := 0, 0
 		d.client.Transport = mediaRedirectTransport(func(r *http.Request) (*http.Response, error) {
 			body, contentType, status := "", "application/json", 200
-			if r.URL.Hostname() == "api.fxtwitter.com" {
+			if r.URL.Hostname() == "api.vxtwitter.com" {
 				metadata++
-				body = `{"code":200,"tweet":{"id":"123","text":"Caption","author":{"name":"Alice","screen_name":"alice"},"media":{"photos":[{"url":"https://pbs.twimg.com/photo.jpg"},{"url":"https://pbs.twimg.com/photo.jpg"}]}}}`
+				body = `{"tweetID":"123","text":"Caption","user_name":"Alice","user_screen_name":"alice","hasMedia":true,"media_extended":[{"type":"image","url":"https://pbs.twimg.com/photo.jpg"},{"type":"image","url":"https://pbs.twimg.com/photo.jpg"}]}`
 			} else if r.URL.String() == mediaURL.String() {
 				media++
 				body, contentType = "image bytes", "image/jpeg"
@@ -254,7 +254,7 @@ func TestTwitterPostCancellationAndHTTPFailure(t *testing.T) {
 	}
 }
 
-func TestTwitterFallsBackToVxTwitterOnFxTwitter404(t *testing.T) {
+func TestTwitterFallsBackToFxTwitterOnVxTwitterFailure(t *testing.T) {
 	mediaURL, _ := url.Parse("https://pbs.twimg.com/media/sample.jpg")
 	if !isPublicURL(context.Background(), mediaURL) {
 		t.Skip("public Twitter CDN DNS unavailable; HTTP requests are mocked")
@@ -263,20 +263,20 @@ func TestTwitterFallsBackToVxTwitterOnFxTwitter404(t *testing.T) {
 	fxCalls, vxCalls, mediaCalls := 0, 0, 0
 	d.client.Transport = mediaRedirectTransport(func(r *http.Request) (*http.Response, error) {
 		switch r.URL.Hostname() {
-		case "api.fxtwitter.com":
-			fxCalls++
-			return &http.Response{
-				StatusCode: http.StatusNotFound,
-				Header:     http.Header{"Content-Type": {"application/json"}},
-				Body:       io.NopCloser(strings.NewReader(`{"code":404,"message":"NOT_FOUND","tweet":null}`)),
-				Request:    r,
-			}, nil
 		case "api.vxtwitter.com":
 			vxCalls++
 			if r.URL.Path != "/Twitter/status/123" {
 				t.Errorf("unexpected vxtwitter path: %s", r.URL.Path)
 			}
-			body := `{"tweetID":"123","text":"Coffee &amp; art","user_name":"Artist","user_screen_name":"artist_r18","hasMedia":true,"mediaURLs":["https://pbs.twimg.com/media/sample.jpg"],"media_extended":[{"type":"image","url":"https://pbs.twimg.com/media/sample.jpg"}]}`
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"text/html"}},
+				Body:       io.NopCloser(strings.NewReader(`<!DOCTYPE html><html>Failed to scan your link!</html>`)),
+				Request:    r,
+			}, nil
+		case "api.fxtwitter.com":
+			fxCalls++
+			body := `{"code":200,"tweet":{"id":"123","text":"Coffee &amp; art","author":{"name":"Artist","screen_name":"artist_r18"},"media":{"photos":[{"url":"https://pbs.twimg.com/media/sample.jpg"}]}}}`
 			return &http.Response{
 				StatusCode: http.StatusOK,
 				Header:     http.Header{"Content-Type": {"application/json"}},
@@ -301,8 +301,8 @@ func TestTwitterFallsBackToVxTwitterOnFxTwitter404(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fxCalls != 1 || vxCalls != 1 || mediaCalls != 1 {
-		t.Fatalf("fx=%d vx=%d media=%d", fxCalls, vxCalls, mediaCalls)
+	if vxCalls != 1 || fxCalls != 1 || mediaCalls != 1 {
+		t.Fatalf("vx=%d fx=%d media=%d", vxCalls, fxCalls, mediaCalls)
 	}
 	if result.Source != "twitter" || len(result.Items) != 1 || result.Items[0].Kind != "photo" || string(result.Items[0].Data) != "jpeg bytes" {
 		t.Fatalf("unexpected result: %+v", result)
@@ -311,7 +311,7 @@ func TestTwitterFallsBackToVxTwitterOnFxTwitter404(t *testing.T) {
 		t.Fatalf("unexpected post: %+v", result.Post)
 	}
 
-	// Verify VxTwitter HTML 404 page produces a clean 404 error.
+	// Verify VxTwitter HTML 404 + FxTwitter 404 produces a clean 404 error.
 	dHTML := New(config.Config{RetryAttempts: 1, MaxFileSize: 1024, MaxMediaItems: 10})
 	dHTML.client.Transport = mediaRedirectTransport(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Hostname() == "api.fxtwitter.com" {

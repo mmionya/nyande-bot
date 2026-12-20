@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -113,12 +114,29 @@ func (d *Downloader) DownloadMusic(ctx context.Context, track music.Track) (Medi
 		return Media{}, err
 	}
 	defer os.RemoveAll(dir)
-	args := append(d.musicArgs(), "--format", "bestaudio/best", "--extract-audio", "--audio-format", "mp3", "--audio-quality", "128K",
+	baseArgs := append(d.musicArgs(), "--extract-audio", "--audio-format", "mp3", "--audio-quality", "128K",
 		"--postprocessor-args", "ExtractAudio+ffmpeg_o:-threads 1", "--match-filters", "!is_live & duration <=? 1800",
-		"--max-filesize", strconv.FormatInt(limit, 10), "--write-info-json", "--output", filepath.Join(dir, "track.%(ext)s"))
-	args = append(args, "--ffmpeg-location", ffmpeg)
-	args = append(args, "--", page)
-	output, err := runYTDLP(ctx, d.musicExecutable(), args, dir, 2*limit+1024*1024)
+		"--max-filesize", strconv.FormatInt(limit, 10), "--write-info-json", "--output", filepath.Join(dir, "track.%(ext)s"),
+		"--ffmpeg-location", ffmpeg)
+
+	parsedPage, _ := url.Parse(page)
+	useFastYouTube := parsedPage != nil && IsYouTube(parsedPage) && d.cfg.YTDownloadCookies == "" && d.cfg.YTDownloadBrowser == ""
+	var output []byte
+	if useFastYouTube {
+		fastArgs := append(append([]string(nil), baseArgs...),
+			"--extractor-args", youtubeFastExtractorArgs,
+			"--format", "bestaudio[ext=webm]/bestaudio/best",
+			"--", page)
+		output, err = runYTDLP(ctx, d.musicExecutable(), fastArgs, dir, 2*limit+1024*1024)
+		if err != nil && ctx.Err() == nil && !errors.Is(err, errYTDLPMediaTooLarge) && !ytdlpSizeLimitOutput(string(output)) && !youtubeDefiniteUnavailableError(err) {
+			// Fall back to the default yt-dlp client if visionos cannot fetch this track.
+			args := append(append([]string(nil), baseArgs...), "--format", "bestaudio/best", "--", page)
+			output, err = runYTDLP(ctx, d.musicExecutable(), args, dir, 2*limit+1024*1024)
+		}
+	} else {
+		args := append(append([]string(nil), baseArgs...), "--format", "bestaudio/best", "--", page)
+		output, err = runYTDLP(ctx, d.musicExecutable(), args, dir, 2*limit+1024*1024)
+	}
 	if errors.Is(err, errYTDLPMediaTooLarge) || ytdlpSizeLimitOutput(string(output)) {
 		return Media{}, ErrMusicTooLarge
 	}

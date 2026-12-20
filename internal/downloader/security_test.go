@@ -51,8 +51,12 @@ func TestSocialRedirectsRejectPrivateTargetsBeforeDispatch(t *testing.T) {
 			_, err := d.downloadTikTok(context.Background(), value)
 			return err
 		}},
-		{"FxTwitter API", func(d *Downloader) error {
+		{"Twitter API", func(d *Downloader) error {
 			_, _, err := d.fetchTwitterPost(context.Background(), "https://x.com/cat/status/123", "123")
+			return err
+		}},
+		{"FxTwitter API", func(d *Downloader) error {
+			_, _, err := d.fetchFxTwitterPost(context.Background(), "https://x.com/cat/status/123", "123")
 			return err
 		}},
 		{"VxTwitter API", func(d *Downloader) error {

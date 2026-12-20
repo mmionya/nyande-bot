@@ -23,8 +23,8 @@ func TestSocialDownloadsStopAtMediaLimit(t *testing.T) {
 			wantPaths: []string{"/one.jpg", "/two.jpg"},
 		},
 		{
-			name: "X mixed media", source: "https://x.com/cat/status/123", endpoint: "/status/123",
-			payload:   `{"code":200,"tweet":{"id":"123","media":{"videos":[{"url":"https://untrusted.example/invalid.mp4"},{"url":"https://video.twimg.com/one.mp4"},{"url":"https://video.twimg.com/one.mp4"}],"photos":[{"url":"http://pbs.twimg.com/invalid.jpg"},{"url":"https://pbs.twimg.com/two.jpg"},{"url":"https://pbs.twimg.com/unused.jpg"}]}}}`,
+			name: "X mixed media", source: "https://x.com/cat/status/123", endpoint: "/Twitter/status/123",
+			payload:   `{"tweetID":"123","hasMedia":true,"media_extended":[{"type":"video","url":"https://untrusted.example/invalid.mp4"},{"type":"video","url":"https://video.twimg.com/one.mp4"},{"type":"video","url":"https://video.twimg.com/one.mp4"},{"type":"image","url":"http://pbs.twimg.com/invalid.jpg"},{"type":"image","url":"https://pbs.twimg.com/two.jpg"},{"type":"image","url":"https://pbs.twimg.com/unused.jpg"}]}`,
 			wantPaths: []string{"/one.mp4", "/two.jpg"},
 		},
 	} {

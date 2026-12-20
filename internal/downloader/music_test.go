@@ -138,3 +138,65 @@ printf '%s' "${output%/*}" > "$0.directory"
 		})
 	}
 }
+
+func TestMusicDownloadYouTubeFastPathAndFallback(t *testing.T) {
+	for _, mode := range []string{"fast-ok", "fallback-ok", "cookies-skip-fast"} {
+		t.Run(mode, func(t *testing.T) {
+			script := `printf 'CALL\n' >> "$0.calls"
+printf '%s\n' "$@" >> "$0.calls"
+output=''
+has_fast=0
+while [ "$#" -gt 0 ]; do
+ if [ "$1" = --output ]; then output="$2"; fi
+ if [ "$1" = --extractor-args ]; then has_fast=1; fi
+ shift
+done
+`
+			if mode == "fallback-ok" {
+				script += `if [ "$has_fast" = 1 ]; then
+ printf 'ERROR: HTTP Error 403: Forbidden\n' >&2
+ exit 1
+fi
+`
+			}
+			script += `printf 'MP3 data' > "${output%.*}.mp3"
+`
+			path := fakeYTDLPProcess(t, script)
+			ffmpeg := filepath.Join(t.TempDir(), "ffmpeg")
+			if err := os.WriteFile(ffmpeg, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			cfg := config.Config{YTDownloadPath: path, FFmpegPath: ffmpeg, MaxFileSize: 1024}
+			if mode == "cookies-skip-fast" {
+				cfg.YTDownloadCookies = "/tmp/cookies.txt"
+			}
+			d := New(cfg)
+			media, err := d.DownloadMusic(context.Background(), music.Track{
+				URL:      "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+				Duration: time.Minute,
+			})
+			if err != nil || media.Kind != "audio" || string(media.Data) != "MP3 data" {
+				t.Fatalf("media=%+v err=%v", media, err)
+			}
+			callsRaw, err := os.ReadFile(path + ".calls")
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls := strings.Split(string(callsRaw), "CALL\n")[1:]
+			switch mode {
+			case "fast-ok":
+				if len(calls) != 1 || !strings.Contains(calls[0], youtubeFastExtractorArgs) || !strings.Contains(calls[0], "bestaudio[ext=webm]/bestaudio/best") {
+					t.Fatalf("expected single fast YouTube call, got %d: %q", len(calls), string(callsRaw))
+				}
+			case "fallback-ok":
+				if len(calls) != 2 || !strings.Contains(calls[0], youtubeFastExtractorArgs) || strings.Contains(calls[1], youtubeFastExtractorArgs) || !strings.Contains(calls[1], "bestaudio/best") {
+					t.Fatalf("expected fast call followed by default fallback, got %d: %q", len(calls), string(callsRaw))
+				}
+			case "cookies-skip-fast":
+				if len(calls) != 1 || strings.Contains(calls[0], youtubeFastExtractorArgs) {
+					t.Fatalf("expected cookies mode to skip fast YouTube client, got %d: %q", len(calls), string(callsRaw))
+				}
+			}
+		})
+	}
+}
