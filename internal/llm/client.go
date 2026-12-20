@@ -347,6 +347,25 @@ func (c *Client) Ask(ctx context.Context, request Request) (string, error) {
 		}
 		var err error
 		response, err = c.completeWithEndpoint(ctx, ep, messages, tools, true)
+		if err != nil && ctx.Err() == nil && isTransientLLMError(err) {
+			// Retry transient upstream 5xx/429 errors while keeping tools intact
+			// so the model stays in tool-calling mode instead of hallucinating actions.
+			for retry := 1; retry <= 2 && err != nil && ctx.Err() == nil && isTransientLLMError(err); retry++ {
+				if retry == 2 {
+					if fallback, replaced := localSearchFallback(tools); replaced {
+						log.Printf(resources.Get("llm.log.server_search_fallback"), serverSearchRetryDelay, err)
+						tools = fallback
+					}
+				}
+				log.Printf("[llm] transient error on step=%d (retry %d/2): %v", step+1, retry, err)
+				select {
+				case <-ctx.Done():
+					return "", ctx.Err()
+				case <-time.After(llmTransientRetryDelay * time.Duration(retry)):
+				}
+				response, err = c.completeWithEndpoint(ctx, ep, messages, tools, true)
+			}
+		}
 		if err != nil && strings.Contains(strings.ToLower(err.Error()), "server tool request failed") {
 			fallback, replaced := localSearchFallback(tools)
 			if replaced {
@@ -359,8 +378,7 @@ func (c *Client) Ask(ctx context.Context, request Request) (string, error) {
 			}
 		}
 		if err != nil {
-			if step == 0 && len(tools) > 0 && ctx.Err() == nil && !errors.Is(err, errAnswerLimit) &&
-				!errors.Is(err, ErrEndpointOffline) && !errors.Is(err, ErrNoModelLoaded) {
+			if step == 0 && len(tools) > 0 && ctx.Err() == nil && isToolUnsupportedError(err) {
 				log.Printf(resources.Get("llm.log.retry_without_tools"), err)
 				response, err = c.completeWithEndpoint(ctx, ep, messages, nil, false)
 				tools = nil
@@ -377,7 +395,7 @@ func (c *Client) Ask(ctx context.Context, request Request) (string, error) {
 		}
 		choice := response.Choices[0]
 		calls := choice.Message.ToolCalls
-		if len(calls) == 0 {
+		if len(calls) == 0 && len(tools) > 0 {
 			calls = parseTextToolCalls(choice.Message.Content, step)
 		}
 		if len(calls) == 0 {
@@ -511,6 +529,33 @@ func (c *Client) Ask(ctx context.Context, request Request) (string, error) {
 		return "", err
 	}
 	return answer, nil
+}
+
+var llmTransientRetryDelay = 600 * time.Millisecond
+
+func isTransientLLMError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, errAnswerLimit) || errors.Is(err, ErrEndpointOffline) || errors.Is(err, ErrNoModelLoaded) {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, code := range []string{"llm http 429:", "llm http 500:", "llm http 502:", "llm http 503:", "llm http 504:"} {
+		if strings.Contains(msg, code) {
+			return true
+		}
+	}
+	return false
+}
+
+func isToolUnsupportedError(err error) bool {
+	if err == nil || isTransientLLMError(err) || errors.Is(err, errAnswerLimit) ||
+		errors.Is(err, ErrEndpointOffline) || errors.Is(err, ErrNoModelLoaded) {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "llm http 400:") ||
+		strings.Contains(msg, "llm http 404:") ||
+		strings.Contains(msg, "llm http 422:")
 }
 
 func (c *Client) complete(ctx context.Context, messages []chatMessage, tools []map[string]any, allowTools bool) (completionResponse, error) {

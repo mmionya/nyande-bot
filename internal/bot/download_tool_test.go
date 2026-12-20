@@ -13,6 +13,7 @@ import (
 
 	"github.com/mmionya/nyande-bot/internal/config"
 	"github.com/mmionya/nyande-bot/internal/llm"
+	"github.com/mmionya/nyande-bot/internal/music"
 )
 
 func TestDownloadMediaToolReportsActualDeliveryAndDoesNotRepeat(t *testing.T) {
@@ -120,5 +121,38 @@ func TestLLMCanCallDownloadMediaAndReceiveDeliveryResult(t *testing.T) {
 	answer, err := client.Ask(context.Background(), llm.Request{ChatID: 1, Text: "Пришли видео", Tools: []llm.Tool{tool}})
 	if err != nil || answer != "Видео отправлено" || deliveries != 1 || requests != 2 {
 		t.Fatalf("answer=%q err=%v deliveries=%d requests=%d", answer, err, deliveries, requests)
+	}
+}
+
+func TestYouTubeSearchToolReturnsVideoAndMusicURLsAndCaches(t *testing.T) {
+	calls := 0
+	tool := newYouTubeSearchTool(func(_ context.Context, query string, limit int) ([]music.Track, error) {
+		calls++
+		if query != "want you gone" || limit != 5 {
+			t.Fatalf("unexpected query=%q limit=%d", query, limit)
+		}
+		return []music.Track{{
+			ID:       "dVVZaZ8yO6o",
+			Title:    "Portal 2 - Want You Gone",
+			Author:   "Aperture",
+			URL:      "https://www.youtube.com/watch?v=dVVZaZ8yO6o",
+			Duration: 142 * time.Second,
+		}}, nil
+	})
+	videoOut, err := tool.Execute(context.Background(), map[string]string{"query": "want you gone"})
+	if err != nil || !strings.Contains(videoOut, "https://www.youtube.com/watch?v=dVVZaZ8yO6o") || !strings.Contains(videoOut, "2:22") {
+		t.Fatalf("unexpected video search output: %q err=%v", videoOut, err)
+	}
+	// Identical video query hits cache.
+	if _, err := tool.Execute(context.Background(), map[string]string{"query": "Want You Gone"}); err != nil || calls != 1 {
+		t.Fatalf("cache missed: calls=%d err=%v", calls, err)
+	}
+	// Music kind rewrites URL to music.youtube.com so download_media sends MP3 with cover art.
+	musicOut, err := tool.Execute(context.Background(), map[string]string{"query": "want you gone", "kind": "music"})
+	if err != nil || calls != 2 || !strings.Contains(musicOut, "https://music.youtube.com/watch?v=dVVZaZ8yO6o") {
+		t.Fatalf("unexpected music search output: %q calls=%d err=%v", musicOut, calls, err)
+	}
+	if empty, err := tool.Execute(context.Background(), map[string]string{"query": "   "}); err != nil || !strings.Contains(empty, "Provide") {
+		t.Fatalf("empty query not rejected: %q err=%v", empty, err)
 	}
 }

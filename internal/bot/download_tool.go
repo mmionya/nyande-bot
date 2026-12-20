@@ -11,6 +11,7 @@ import (
 
 	"github.com/mmionya/nyande-bot/internal/downloader"
 	"github.com/mmionya/nyande-bot/internal/llm"
+	"github.com/mmionya/nyande-bot/internal/music"
 	"github.com/mmionya/nyande-bot/internal/telegram"
 	"github.com/mmionya/nyande-bot/resources"
 )
@@ -70,6 +71,96 @@ func newDownloadMediaToolWithTimeout(deliver func(context.Context, string) (int,
 			}
 			attempts[rawURL] = outcome
 			return outcome, nil
+		},
+	}
+}
+
+func (b *Bot) youtubeSearchTool() llm.Tool {
+	return newYouTubeSearchTool(func(ctx context.Context, query string, limit int) ([]music.Track, error) {
+		if b.downloader == nil {
+			return nil, errors.New("downloader unavailable")
+		}
+		return b.downloader.SearchMusic(ctx, "yt:"+query, limit)
+	})
+}
+
+func newYouTubeSearchTool(search func(context.Context, string, int) ([]music.Track, error)) llm.Tool {
+	var mu sync.Mutex
+	cache := make(map[string]string)
+	return llm.Tool{
+		Name:        "search_youtube",
+		Description: resources.Get("tool.search_youtube.description"),
+		Parameters: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"query": map[string]any{
+					"type":        "string",
+					"description": resources.Get("tool.search_youtube.query_description"),
+				},
+				"kind": map[string]any{
+					"type":        "string",
+					"enum":        []string{"video", "music"},
+					"description": resources.Get("tool.search_youtube.kind_description"),
+				},
+			},
+			"required":             []string{"query"},
+			"additionalProperties": false,
+		},
+		Execute: func(ctx context.Context, args map[string]string) (string, error) {
+			query := strings.Join(strings.Fields(args["query"]), " ")
+			if query == "" {
+				return resources.Get("tool.search_youtube.query_required"), nil
+			}
+			if len([]rune(query)) > 300 {
+				return resources.Get("tool.search_youtube.query_too_long"), nil
+			}
+			kind := strings.ToLower(strings.TrimSpace(args["kind"]))
+			if kind != "music" {
+				kind = "video"
+			}
+			key := kind + ":" + strings.ToLower(query)
+			mu.Lock()
+			if cached, ok := cache[key]; ok {
+				mu.Unlock()
+				return cached, nil
+			}
+			mu.Unlock()
+			tracks, err := search(ctx, query, 5)
+			if err != nil {
+				if ctx.Err() != nil {
+					return "", ctx.Err()
+				}
+				return resources.Get("tool.search_youtube.failed"), nil
+			}
+			if len(tracks) == 0 {
+				return resources.Get("tool.search_youtube.no_results"), nil
+			}
+			var out strings.Builder
+			out.WriteString(resources.Get("tool.search_youtube.results_intro"))
+			for idx, track := range tracks {
+				trackURL := track.URL
+				if kind == "music" && track.ID != "" {
+					trackURL = "https://music.youtube.com/watch?v=" + url.QueryEscape(track.ID)
+				}
+				duration := ""
+				if track.Live {
+					duration = " [LIVE]"
+				} else if track.Duration > 0 {
+					sec := int(track.Duration.Seconds())
+					duration = fmt.Sprintf(" (%d:%02d)", sec/60, sec%60)
+				}
+				author := strings.TrimSpace(track.Author)
+				if author != "" {
+					fmt.Fprintf(&out, "\n%d. %s — %s%s\n   URL: %s", idx+1, track.Title, author, duration, trackURL)
+				} else {
+					fmt.Fprintf(&out, "\n%d. %s%s\n   URL: %s", idx+1, track.Title, duration, trackURL)
+				}
+			}
+			result := out.String()
+			mu.Lock()
+			cache[key] = result
+			mu.Unlock()
+			return result, nil
 		},
 	}
 }

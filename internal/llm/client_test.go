@@ -475,3 +475,149 @@ func TestRequestCheckAnswerTriggersOnceWithToolsEnabled(t *testing.T) {
 		t.Fatalf("CheckAnswer must trigger at most once: answer=%q checkCalls=%d requests=%d err=%v", answer, checkCalls, requests, err)
 	}
 }
+
+func TestTransient502RetriesWithToolsPreserved(t *testing.T) {
+	prevDelay := llmTransientRetryDelay
+	llmTransientRetryDelay = time.Millisecond
+	t.Cleanup(func() { llmTransientRetryDelay = prevDelay })
+
+	requests, executed := 0, 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		var payload struct {
+			Tools []map[string]any `json:"tools"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatal(err)
+		}
+		if len(payload.Tools) == 0 {
+			t.Errorf("request #%d stripped tools after transient 502", requests)
+		}
+		switch requests {
+		case 1:
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = fmt.Fprint(w, `{"error":{"message":"Model call failed: upstream returned 502"}}`)
+		case 2:
+			_, _ = fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"","tool_calls":[{"id":"call-1","type":"function","function":{"name":"download_media","arguments":"{\"url\":\"https://youtu.be/abc\"}"}}]}}]}`)
+		default:
+			_, _ = fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"Готово"}}]}`)
+		}
+	}))
+	defer server.Close()
+
+	client := New(config.Config{
+		LLMEnabled: true, LLMBaseURL: server.URL, LLMAPIKey: "test", LLMModel: "test",
+		LLMTimeout: 2 * time.Second, LLMMaxTokens: 512,
+	})
+	answer, err := client.Ask(context.Background(), Request{
+		ChatID: 1, Text: "найди и скачай",
+		Tools: []Tool{{
+			Name: "download_media", Description: "Download media",
+			Execute: func(context.Context, map[string]string) (string, error) {
+				executed++
+				return "Successfully sent 1 media files", nil
+			},
+		}},
+	})
+	if err != nil || answer != "Готово" || executed != 1 || requests != 3 {
+		t.Fatalf("answer=%q err=%v executed=%d requests=%d", answer, err, executed, requests)
+	}
+}
+
+func TestRepeated502SwapsHostedSearchWhileKeepingApplicationTools(t *testing.T) {
+	prevDelay := llmTransientRetryDelay
+	llmTransientRetryDelay = time.Millisecond
+	t.Cleanup(func() { llmTransientRetryDelay = prevDelay })
+
+	requests, executed := 0, 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		var payload struct {
+			Tools []map[string]any `json:"tools"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatal(err)
+		}
+		hasHosted := false
+		hasApp := false
+		for _, tool := range payload.Tools {
+			if tool["type"] == "openrouter:web_search" {
+				hasHosted = true
+			}
+			if fn, _ := tool["function"].(map[string]any); fn["name"] == "download_media" {
+				hasApp = true
+			}
+		}
+		if !hasApp {
+			t.Errorf("request #%d lost download_media tool", requests)
+		}
+		if requests <= 2 {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = fmt.Fprint(w, `{"error":{"message":"Model call failed: upstream returned 502"}}`)
+			return
+		}
+		if requests == 3 {
+			if hasHosted {
+				t.Errorf("request #3 should have replaced openrouter:web_search with local search")
+			}
+			_, _ = fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"","tool_calls":[{"id":"call-1","type":"function","function":{"name":"download_media","arguments":"{}"}}]}}]}`)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"Отправлено"}}]}`)
+	}))
+	defer server.Close()
+
+	client := New(config.Config{
+		LLMEnabled: true, LLMBaseURL: server.URL + "/openrouter.ai", LLMAPIKey: "test", LLMModel: "test",
+		LLMWebSearch: true, LLMTimeout: 2 * time.Second, LLMMaxTokens: 512,
+	})
+	answer, err := client.Ask(context.Background(), Request{
+		ChatID: 1, Text: "скачай",
+		Tools: []Tool{{
+			Name: "download_media", Description: "Download",
+			Execute: func(context.Context, map[string]string) (string, error) {
+				executed++
+				return "OK", nil
+			},
+		}},
+	})
+	if err != nil || answer != "Отправлено" || executed != 1 || requests != 4 {
+		t.Fatalf("answer=%q err=%v executed=%d requests=%d", answer, err, executed, requests)
+	}
+}
+
+func TestHTTP400ToolRejectionFallsBackWithoutTextToolLoop(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		var payload struct {
+			Tools []map[string]any `json:"tools"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatal(err)
+		}
+		if requests == 1 {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = fmt.Fprint(w, `{"error":{"message":"No endpoints found that support tool use"}}`)
+			return
+		}
+		if len(payload.Tools) != 0 {
+			t.Errorf("fallback request should not include tools")
+		}
+		// Even if the model emits a text tool call after tools were disabled, do not loop on unknown_tool.
+		_, _ = fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"Ответ<tool_call>web_search\n<arg_key>query</arg_key><arg_value>test</arg_value>\n</tool_call>"}}]}`)
+	}))
+	defer server.Close()
+
+	client := New(config.Config{
+		LLMEnabled: true, LLMBaseURL: server.URL, LLMAPIKey: "test", LLMModel: "test",
+		LLMTimeout: time.Second, LLMMaxTokens: 512,
+	})
+	answer, err := client.Ask(context.Background(), Request{
+		ChatID: 1, Text: "Привет",
+		Tools: []Tool{{Name: "custom", Execute: func(context.Context, map[string]string) (string, error) { return "ok", nil }}},
+	})
+	if err != nil || answer != "Ответ" || requests != 2 {
+		t.Fatalf("answer=%q err=%v requests=%d", answer, err, requests)
+	}
+}
