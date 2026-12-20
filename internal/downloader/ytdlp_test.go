@@ -102,6 +102,9 @@ esac
 }
 
 func TestYouTubeShortsRecoverFromProviderTimeout(t *testing.T) {
+	prevPot := potHTTPServerReachable
+	potHTTPServerReachable = func() bool { return false }
+	t.Cleanup(func() { potHTTPServerReachable = prevPot })
 	for _, tc := range []struct {
 		name    string
 		replies []string
@@ -150,5 +153,19 @@ func TestYouTubeShortsRecoverFromProviderTimeout(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestYouTubeFastArgsUseLocalPotProviderWhenAvailable(t *testing.T) {
+	prevPot := potHTTPServerReachable
+	t.Cleanup(func() { potHTTPServerReachable = prevPot })
+
+	potHTTPServerReachable = func() bool { return false }
+	if got := youtubeFastArgs(); got != youtubeFastExtractorArgs {
+		t.Fatalf("without pot server: got %q, want %q", got, youtubeFastExtractorArgs)
+	}
+	potHTTPServerReachable = func() bool { return true }
+	if got := youtubeFastArgs(); got != youtubeFastPotHTTPExtractorArgs {
+		t.Fatalf("with pot server: got %q, want %q", got, youtubeFastPotHTTPExtractorArgs)
 	}
 }

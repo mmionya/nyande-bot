@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/mmionya/nyande-bot/internal/logutil"
 	"github.com/mmionya/nyande-bot/resources"
@@ -28,7 +30,7 @@ func (d *Downloader) downloadYTDLPWithOptions(ctx context.Context, value *url.UR
 		options = []string{"--yes-playlist", "--playlist-end", strconv.Itoa(d.cfg.MaxMediaItems)}
 	}
 	if IsYouTube(value) && !allowPlaylist && d.cfg.YTDownloadCookies == "" && d.cfg.YTDownloadBrowser == "" {
-		fastOpts := append(append([]string(nil), options...), "--extractor-args", youtubeFastExtractorArgs)
+		fastOpts := append(append([]string(nil), options...), "--extractor-args", youtubeFastArgs())
 		result, err := d.downloadYTDLPAttemptWithMode(ctx, value, youtubeFastMediaFormat(d.cfg.MaxFileSize), false, fastOpts, true)
 		if err == nil {
 			return result, nil
@@ -83,7 +85,28 @@ func (d *Downloader) downloadYTDLPWithOptions(ctx context.Context, value *url.UR
 	return Result{}, lastErr
 }
 
-const youtubeFastExtractorArgs = "youtube:player_client=visionos;skip=hls;fetch_pot=never"
+const (
+	youtubeFastExtractorArgs        = "youtube:player_client=visionos;skip=hls;fetch_pot=never"
+	youtubeFastPotHTTPExtractorArgs = "youtube:player_client=visionos;skip=hls"
+)
+
+var potHTTPServerReachable = defaultPotHTTPServerReachable
+
+func defaultPotHTTPServerReachable() bool {
+	conn, err := net.DialTimeout("tcp", "127.0.0.1:4416", 150*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
+
+func youtubeFastArgs() string {
+	if potHTTPServerReachable() {
+		return youtubeFastPotHTTPExtractorArgs
+	}
+	return youtubeFastExtractorArgs
+}
 
 // youtubeDefiniteUnavailableError returns true when YouTube unambiguously reports
 // that a video does not exist or cannot be viewed regardless of player client.

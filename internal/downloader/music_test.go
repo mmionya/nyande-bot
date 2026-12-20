@@ -141,6 +141,9 @@ printf '%s' "${output%/*}" > "$0.directory"
 }
 
 func TestMusicDownloadYouTubeFastPathAndFallback(t *testing.T) {
+	prevPot := potHTTPServerReachable
+	potHTTPServerReachable = func() bool { return false }
+	t.Cleanup(func() { potHTTPServerReachable = prevPot })
 	for _, mode := range []string{"fast-ok", "fallback-ok", "cookies-skip-fast"} {
 		t.Run(mode, func(t *testing.T) {
 			script := `printf 'CALL\n' >> "$0.calls"

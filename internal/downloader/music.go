@@ -138,7 +138,7 @@ func (d *Downloader) DownloadMusic(ctx context.Context, track music.Track) (Medi
 	var output []byte
 	if useFastYouTube {
 		fastArgs := append(append([]string(nil), baseArgs...),
-			"--extractor-args", youtubeFastExtractorArgs,
+			"--extractor-args", youtubeFastArgs(),
 			"--format", "bestaudio[ext=webm]/bestaudio/best",
 			"--", page)
 		output, err = runYTDLP(ctx, d.musicExecutable(), fastArgs, dir, 2*limit+1024*1024)
