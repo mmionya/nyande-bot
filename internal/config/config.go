@@ -42,6 +42,7 @@ type Config struct {
 	LLMAPIKey            string
 	LLMModel             string
 	LLMSystemPrompt      string
+	LLMOwnerPrompt       string
 	LLMCooldown          time.Duration
 	LLMTimeout           time.Duration
 	LLMMaxTokens         int
@@ -116,6 +117,7 @@ func Load() (Config, error) {
 		LLMAPIKey:           strings.TrimSpace(os.Getenv("LLM_API_KEY")),
 		LLMModel:            strings.TrimSpace(os.Getenv("LLM_MODEL")),
 		LLMSystemPrompt:     strings.TrimSpace(os.Getenv("LLM_SYSTEM_PROMPT")),
+		LLMOwnerPrompt:      strings.TrimSpace(os.Getenv("LLM_OWNER_PROMPT")),
 		LLMCooldown:         envDurationSeconds("LLM_COOLDOWN_SECONDS", 0),
 		LLMTimeout:          envDurationSeconds("LLM_REQUEST_TIMEOUT_SECONDS", 120*time.Second),
 		LLMMaxTokens:        envInt("LLM_MAX_TOKENS", 2048, 1, 65536),

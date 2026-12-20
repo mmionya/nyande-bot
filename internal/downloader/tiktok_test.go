@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -67,4 +68,66 @@ func TestDownloadTikTokShareLinks(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDownloadTikTokFallbacksQualityAndRetriesRateLimit(t *testing.T) {
+	t.Run("HDPlay fails and Play succeeds", func(t *testing.T) {
+		d := New(config.Config{RetryAttempts: 1, MaxMediaItems: 1, MaxFileSize: 1024, YTDownloadPath: filepath.Join(t.TempDir(), "missing-yt-dlp")})
+		var mediaRequests []string
+		d.client.Transport = mediaRedirectTransport(func(request *http.Request) (*http.Response, error) {
+			switch request.URL.String() {
+			case "https://www.tikwm.com/api/":
+				body := `{"code":0,"data":{"title":"Fallback video","hdplay":"https://8.8.8.8/hd.mp4","play":"https://8.8.8.8/sd.mp4"}}`
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
+			case "https://8.8.8.8/hd.mp4":
+				mediaRequests = append(mediaRequests, "hd")
+				return &http.Response{StatusCode: http.StatusForbidden, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("")), Request: request}, nil
+			case "https://8.8.8.8/sd.mp4":
+				mediaRequests = append(mediaRequests, "sd")
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"video/mp4"}}, Body: io.NopCloser(strings.NewReader("sd-bytes")), Request: request}, nil
+			default:
+				t.Fatalf("unexpected request: %s", request.URL)
+				return nil, nil
+			}
+		})
+		result, err := d.Download(context.Background(), "https://vt.tiktok.com/ZSGbHWGBt/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(mediaRequests) != 2 || mediaRequests[0] != "hd" || mediaRequests[1] != "sd" {
+			t.Fatalf("expected hd -> sd fallback, got %v", mediaRequests)
+		}
+		if len(result.Items) != 1 || string(result.Items[0].Data) != "sd-bytes" {
+			t.Fatalf("unexpected result: %+v", result)
+		}
+	})
+
+	t.Run("Free Api Limit is retried and preserves error when yt-dlp unavailable", func(t *testing.T) {
+		d := New(config.Config{RetryAttempts: 1, MaxMediaItems: 1, MaxFileSize: 1024, YTDownloadPath: filepath.Join(t.TempDir(), "missing-yt-dlp")})
+		apiCalls := 0
+		d.client.Transport = mediaRedirectTransport(func(request *http.Request) (*http.Response, error) {
+			if request.URL.String() == "https://www.tikwm.com/api/" {
+				apiCalls++
+				if apiCalls == 1 {
+					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"code":-1,"msg":"Free Api Limit: 1 request/second."}`)), Request: request}, nil
+				}
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"code":0,"data":{"title":"Recovered","play":"https://8.8.8.8/ok.mp4"}}`)), Request: request}, nil
+			}
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"video/mp4"}}, Body: io.NopCloser(strings.NewReader("ok")), Request: request}, nil
+		})
+		result, err := d.Download(context.Background(), "https://vt.tiktok.com/ZSGbHWGBt/")
+		if err != nil || apiCalls != 2 || len(result.Items) != 1 || string(result.Items[0].Data) != "ok" {
+			t.Fatalf("rate limit retry failed: apiCalls=%d result=%+v err=%v", apiCalls, result, err)
+		}
+
+		// When TikWM always returns rate limit and yt-dlp is missing, preserve TikWM's rate limit error.
+		dFail := New(config.Config{RetryAttempts: 1, MaxMediaItems: 1, MaxFileSize: 1024, YTDownloadPath: filepath.Join(t.TempDir(), "missing-yt-dlp")})
+		dFail.client.Transport = mediaRedirectTransport(func(request *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"code":-1,"msg":"Free Api Limit: 1 request/second."}`)), Request: request}, nil
+		})
+		_, err = dFail.Download(context.Background(), "https://vt.tiktok.com/ZSGbHWGBt/")
+		if err == nil || !strings.Contains(err.Error(), "Free Api Limit") || !retryable(err) {
+			t.Fatalf("expected retryable TikWM rate limit error, got %v", err)
+		}
+	})
 }

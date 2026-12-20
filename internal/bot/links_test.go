@@ -33,6 +33,9 @@ func TestYouTubeDownloadErrorMessages(t *testing.T) {
 		{"https://www.instagram.com/p/abc/", "instagram download failed: yt-dlp failed: exit status 1: ERROR: HTTP Error 429: Too Many Requests", "downloader.error.rate_limit"},
 		{"https://www.instagram.com/p/abc/", "instagram download failed: yt-dlp failed: exit status 1: ERROR: unknown error", "downloader.error.instagram_failed"},
 		{"https://www.tiktok.com/@u/video/1", "TikWM returned no downloadable media", "downloader.error.no_media"},
+		{"https://vt.tiktok.com/ZSGbHWGBt/", "TikWM could not process post: Free Api Limit: 1 request/second.", "downloader.error.rate_limit"},
+		{"https://vt.tiktok.com/ZSGbHWGBt/", "TikWM could not process post: Url parsing is failed! Please check url.", "downloader.error.not_found"},
+		{"https://x.com/user/status/123", "FxTwitter HTTP 503", "downloader.error.upstream_unavailable"},
 	} {
 		t.Run(test.diagnostic, func(t *testing.T) {
 			err := errors.New("yt-dlp failed: exit status 1: " + test.diagnostic + " (sensitive details)")
@@ -40,6 +43,10 @@ func TestYouTubeDownloadErrorMessages(t *testing.T) {
 				t.Errorf("humanDownloadError() = %q, want %q", got, want)
 			}
 		})
+	}
+	joined := errors.New("TikWM could not process post: Free Api Limit: 1 request/second.\nyt-dlp failed: exit status 1: [TikTok] extracting\nERROR: unknown failure")
+	if got, want := humanDownloadError("https://vt.tiktok.com/ZSGbHWGBt/", joined), resources.Get("downloader.error.rate_limit"); got != want {
+		t.Errorf("humanDownloadError(joined) = %q, want %q", got, want)
 	}
 }
 

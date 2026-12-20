@@ -141,7 +141,7 @@ func TestGIFToolRejectsMissingInputAndDoesNotRepeatFailures(t *testing.T) {
 		{"photo", []cachedAttachment{{Kind: "photo", Data: video}}, nil, resources.Get("telegram.gif.usage"), 0},
 		{"too large", nil, errors.New("file is too big"), resources.Get("telegram.media.video_too_large"), 0},
 		{"collection failed", nil, errors.New("attachment unavailable"), "attachment unavailable", 0},
-		{"invalid video", []cachedAttachment{{Kind: "video", Name: "bad.mp4", Data: []byte("not a video")}}, nil, "ffmpeg", 0},
+		{"invalid video", []cachedAttachment{{Kind: "video", Name: "bad.mp4", Data: []byte("not a video")}}, nil, "ffprobe", 0},
 		{"ambiguous delivery", []cachedAttachment{{Kind: "photo"}, {Kind: "video_note", Name: "video.mp4", Data: video}}, nil, "sendAnimation", 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -193,4 +193,109 @@ func gifTestVideo(t *testing.T) []byte {
 		t.Fatal(err)
 	}
 	return data
+}
+
+func TestGIFSkipsFFmpegForSilentCompatibleMP4AndCopiesH264Stream(t *testing.T) {
+	silent := downloadedAnimationFixture(t, ".mp4", false)
+	b := concurrentTestBot()
+	b.cfg.MaxFileSize = 2 << 20
+	b.cfg.FFmpegPath = filepath.Join(t.TempDir(), "missing-ffmpeg")
+
+	out, info, err := b.prepareVideoMP4WithInfo(context.Background(), silent, "clip.mp4", true)
+	if err != nil {
+		t.Fatalf("silent compatible MP4 must not require ffmpeg: %v", err)
+	}
+	if string(out) != string(silent) || info.Width != 64 || info.Height != 48 {
+		t.Fatalf("silent fast-path modified bytes or lost dimensions: len=%d/%d w=%d h=%d", len(out), len(silent), info.Width, info.Height)
+	}
+}
+
+func TestGIFConversionFastPathStreamCopyAndErrorsWithoutExternalFFmpeg(t *testing.T) {
+	t.Run("silent H.264 MP4 skips ffmpeg completely", func(t *testing.T) {
+		probe := fakeMediaProcess(t, mediaProcessFixture{
+			Kind: "probe",
+			Text: `{"format":{"format_name":"mov,mp4","duration":"4.2"},"streams":[{"codec_type":"video","codec_name":"h264","pix_fmt":"yuv420p","width":720,"height":1280}]}`,
+		})
+		encoder := fakeMediaProcess(t, mediaProcessFixture{Kind: "encoder", Text: "reencoded"})
+		b := concurrentTestBot()
+		b.cfg.MaxFileSize = 2 << 20
+		b.cfg.FFprobePath, b.cfg.FFmpegPath = probe, encoder
+
+		raw := []byte("original-silent-mp4-bytes")
+		out, info, err := b.prepareVideoMP4WithInfo(context.Background(), raw, "clip.mp4", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(out) != string(raw) || info.Width != 720 || info.Height != 1280 || info.Duration != 4 {
+			t.Fatalf("unexpected fast-path result: out=%q info=%+v", out, info)
+		}
+		if _, statErr := os.Stat(encoder + ".calls"); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("ffmpeg must not be invoked for silent H.264 MP4: statErr=%v", statErr)
+		}
+	})
+
+	t.Run("H.264 MP4 with audio copies video stream without re-encoding", func(t *testing.T) {
+		probe := fakeMediaProcess(t, mediaProcessFixture{
+			Kind: "probe",
+			Text: `{"format":{"format_name":"mov,mp4","duration":"9.6"},"streams":[{"codec_type":"video","codec_name":"h264","pix_fmt":"yuv420p","width":1080,"height":1920},{"codec_type":"audio","codec_name":"aac"}]}`,
+		})
+		encoder := fakeMediaProcess(t, mediaProcessFixture{Kind: "encoder", Text: "remuxed-mp4"})
+		b := concurrentTestBot()
+		b.cfg.MaxFileSize = 2 << 20
+		b.cfg.FFprobePath, b.cfg.FFmpegPath = probe, encoder
+
+		out, info, err := b.prepareVideoMP4WithInfo(context.Background(), []byte("video-with-audio"), "clip.mp4", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(out) != "remuxed-mp4" || info.Width != 1080 || info.Height != 1920 || info.Duration != 10 {
+			t.Fatalf("unexpected remux result: out=%q info=%+v", out, info)
+		}
+		argsData, err := os.ReadFile(encoder + ".args")
+		if err != nil {
+			t.Fatal(err)
+		}
+		args := string(argsData)
+		if !strings.Contains(args, "-c:v\ncopy\n") || !strings.Contains(args, "-an\n") || strings.Contains(args, "libx264") {
+			t.Fatalf("expected -c:v copy -an without libx264, got args:\n%s", args)
+		}
+	})
+
+	t.Run("non-H.264 video uses veryfast single-threaded libx264", func(t *testing.T) {
+		probe := fakeMediaProcess(t, mediaProcessFixture{
+			Kind: "probe",
+			Text: `{"format":{"format_name":"matroska,webm","duration":"3.0"},"streams":[{"codec_type":"video","codec_name":"vp9","pix_fmt":"yuv420p","width":641,"height":481}]}`,
+		})
+		encoder := fakeMediaProcess(t, mediaProcessFixture{Kind: "encoder", Text: "transcoded-mp4"})
+		b := concurrentTestBot()
+		b.cfg.MaxFileSize = 2 << 20
+		b.cfg.FFprobePath, b.cfg.FFmpegPath = probe, encoder
+
+		out, info, err := b.prepareVideoMP4WithInfo(context.Background(), []byte("vp9-video"), "clip.webm", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(out) != "transcoded-mp4" || info.Width != 642 || info.Height != 482 {
+			t.Fatalf("unexpected transcode result: out=%q info=%+v", out, info)
+		}
+		argsData, err := os.ReadFile(encoder + ".args")
+		if err != nil {
+			t.Fatal(err)
+		}
+		args := string(argsData)
+		for _, want := range []string{"-c:v\nlibx264\n", "-preset\nveryfast\n", "-threads\n1\n", "-an\n"} {
+			if !strings.Contains(args, want) {
+				t.Fatalf("missing %q in ffmpeg args:\n%s", want, args)
+			}
+		}
+	})
+
+	t.Run("timeout and empty stderr error formatting", func(t *testing.T) {
+		if got := humanConversionError(context.DeadlineExceeded).Error(); got != resources.Get("telegram.error.conversion_timeout") {
+			t.Fatalf("humanConversionError(DeadlineExceeded) = %q", got)
+		}
+		if got := formatCommandError("ffmpeg failed: %v: %s", errors.New("signal: killed"), nil).Error(); strings.HasSuffix(got, ":") || got != "ffmpeg failed: signal: killed" {
+			t.Fatalf("formatCommandError left dangling colon: %q", got)
+		}
+	})
 }

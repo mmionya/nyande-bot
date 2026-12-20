@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -14,8 +15,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mmionya/nyande-bot/internal/publichttp"
 	"github.com/mmionya/nyande-bot/resources"
 )
+
+const fxTwitterAttemptTimeout = 10 * time.Second
 
 var twitterPathPattern = regexp.MustCompile(`(?i)^/([a-z0-9_]+|i/web)/status/([1-9][0-9]*)(?:/(?:photo|video)/[1-9][0-9]*)?/?$`)
 
@@ -29,9 +33,31 @@ type twitterTweet struct {
 	} `json:"author"`
 }
 
+type vxTwitterTweet struct {
+	TweetID        string           `json:"tweetID"`
+	Text           string           `json:"text"`
+	UserName       string           `json:"user_name"`
+	UserScreenName string           `json:"user_screen_name"`
+	HasMedia       bool             `json:"hasMedia"`
+	MediaURLs      []string         `json:"mediaURLs"`
+	MediaExtended  []vxTwitterMedia `json:"media_extended"`
+	Message        string           `json:"message"`
+	Error          string           `json:"error"`
+}
+
+type vxTwitterMedia struct {
+	URL  string `json:"url"`
+	Type string `json:"type"`
+}
+
 type twitterMedia struct {
 	URL  string `json:"url"`
 	Type string `json:"type"`
+}
+
+type twitterPostMedia struct {
+	urls     []twitterMedia
+	declared bool
 }
 
 func twitterPostURL(value *url.URL) (canonical, id string, err error) {
@@ -84,35 +110,79 @@ func (d *Downloader) TwitterPost(ctx context.Context, rawURL string) (Post, erro
 	return Post{}, err
 }
 
-func (d *Downloader) fetchTwitterPost(ctx context.Context, canonical, id string) (Post, json.RawMessage, error) {
+func (d *Downloader) fetchTwitterPost(ctx context.Context, canonical, id string) (Post, twitterPostMedia, error) {
 	if err := ctx.Err(); err != nil {
-		return Post{}, nil, err
+		return Post{}, twitterPostMedia{}, err
+	}
+	fxCtx, cancel := context.WithTimeout(ctx, fxTwitterAttemptTimeout)
+	post, media, fxErr := d.fetchFxTwitterPost(fxCtx, canonical, id)
+	cancel()
+	if fxErr == nil {
+		return post, media, nil
+	}
+	if ctx.Err() != nil {
+		return Post{}, twitterPostMedia{}, ctx.Err()
+	}
+	if errors.Is(fxErr, publichttp.ErrUnsafeAddress) {
+		return Post{}, twitterPostMedia{}, fxErr
+	}
+	log.Printf(resources.Get("downloader.log.twitter_fallback"), id, fxErr)
+	vxPost, vxMedia, vxErr := d.fetchVxTwitterPost(ctx, canonical, id)
+	if vxErr == nil {
+		return vxPost, vxMedia, nil
+	}
+	if ctx.Err() != nil {
+		return Post{}, twitterPostMedia{}, ctx.Err()
+	}
+	if errors.Is(vxErr, publichttp.ErrUnsafeAddress) {
+		return Post{}, twitterPostMedia{}, vxErr
+	}
+	return Post{}, twitterPostMedia{}, errors.Join(fxErr, vxErr)
+}
+
+func (d *Downloader) fetchFxTwitterPost(ctx context.Context, canonical, id string) (Post, twitterPostMedia, error) {
+	if err := ctx.Err(); err != nil {
+		return Post{}, twitterPostMedia{}, err
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.fxtwitter.com/status/"+id, nil)
 	if err != nil {
-		return Post{}, nil, err
+		return Post{}, twitterPostMedia{}, err
 	}
 	request.Header.Set("User-Agent", "nyande-bot/2.0")
 	response, err := d.client.Do(request)
 	if err != nil {
-		return Post{}, nil, err
+		return Post{}, twitterPostMedia{}, err
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return Post{}, nil, fmt.Errorf(resources.Get("downloader.error.fxtwitter_http"), response.StatusCode)
+		msg := extractTwitterAPIErrorMessage(response.Body)
+		base := fmt.Sprintf(resources.Get("downloader.error.fxtwitter_http"), response.StatusCode)
+		if msg != "" {
+			return Post{}, twitterPostMedia{}, fmt.Errorf("%s (%s)", base, msg)
+		}
+		return Post{}, twitterPostMedia{}, errors.New(base)
 	}
 	var payload struct {
-		Code  int           `json:"code"`
-		Tweet *twitterTweet `json:"tweet"`
+		Code    int           `json:"code"`
+		Message string        `json:"message"`
+		Tweet   *twitterTweet `json:"tweet"`
 	}
-	if err := json.NewDecoder(io.LimitReader(response.Body, 2*1024*1024)).Decode(&payload); err != nil {
-		return Post{}, nil, fmt.Errorf(resources.Get("downloader.error.fxtwitter_invalid_json"), err)
+	if err := decodeLimitedJSON(response.Body, 2*1024*1024, &payload); err != nil {
+		return Post{}, twitterPostMedia{}, fmt.Errorf(resources.Get("downloader.error.fxtwitter_invalid_json"), err)
 	}
 	if payload.Code != http.StatusOK {
-		return Post{}, nil, fmt.Errorf(resources.Get("downloader.error.fxtwitter_http"), payload.Code)
+		base := fmt.Sprintf(resources.Get("downloader.error.fxtwitter_http"), payload.Code)
+		if msg := strings.TrimSpace(payload.Message); msg != "" {
+			return Post{}, twitterPostMedia{}, fmt.Errorf("%s (%s)", base, msg)
+		}
+		return Post{}, twitterPostMedia{}, errors.New(base)
 	}
 	if payload.Tweet == nil || payload.Tweet.ID != id {
-		return Post{}, nil, errors.New(resources.Get("twitter.error.invalid_json"))
+		return Post{}, twitterPostMedia{}, errors.New(resources.Get("twitter.error.invalid_json"))
+	}
+	urls, declared, err := twitterMediaURLs(payload.Tweet.Media)
+	if err != nil {
+		return Post{}, twitterPostMedia{}, err
 	}
 	tweet := payload.Tweet
 	author := strings.TrimSpace(tweet.Author.Name)
@@ -124,7 +194,132 @@ func (d *Downloader) fetchTwitterPost(ctx context.Context, canonical, id string)
 		Author: cleanText(author),
 		URL:    canonical,
 	}
-	return post, tweet.Media, nil
+	return post, twitterPostMedia{urls: urls, declared: declared}, nil
+}
+
+func (d *Downloader) fetchVxTwitterPost(ctx context.Context, canonical, id string) (Post, twitterPostMedia, error) {
+	if err := ctx.Err(); err != nil {
+		return Post{}, twitterPostMedia{}, err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.vxtwitter.com/Twitter/status/"+id, nil)
+	if err != nil {
+		return Post{}, twitterPostMedia{}, err
+	}
+	request.Header.Set("User-Agent", "nyande-bot/2.0")
+	response, err := d.client.Do(request)
+	if err != nil {
+		return Post{}, twitterPostMedia{}, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		msg := extractTwitterAPIErrorMessage(response.Body)
+		base := fmt.Sprintf(resources.Get("downloader.error.vxtwitter_http"), response.StatusCode)
+		if msg != "" {
+			return Post{}, twitterPostMedia{}, fmt.Errorf("%s (%s)", base, msg)
+		}
+		return Post{}, twitterPostMedia{}, errors.New(base)
+	}
+	raw, err := io.ReadAll(io.LimitReader(response.Body, 2*1024*1024+1))
+	if err != nil {
+		return Post{}, twitterPostMedia{}, err
+	}
+	if len(raw) > 2*1024*1024 {
+		return Post{}, twitterPostMedia{}, fmt.Errorf(resources.Get("downloader.error.vxtwitter_invalid_json"), errors.New("JSON response exceeds limit"))
+	}
+	trimmed := strings.TrimSpace(string(raw))
+	if strings.HasPrefix(trimmed, "<") {
+		// VxTwitter returns an HTTP 200 HTML redirect page when a tweet cannot be fetched.
+		return Post{}, twitterPostMedia{}, fmt.Errorf(resources.Get("downloader.error.vxtwitter_http"), http.StatusNotFound)
+	}
+	var payload vxTwitterTweet
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return Post{}, twitterPostMedia{}, fmt.Errorf(resources.Get("downloader.error.vxtwitter_invalid_json"), err)
+	}
+	if payload.TweetID != id {
+		if msg := firstNonEmpty(payload.Error, payload.Message); msg != "" {
+			return Post{}, twitterPostMedia{}, fmt.Errorf("%s (%s)", fmt.Sprintf(resources.Get("downloader.error.vxtwitter_http"), http.StatusNotFound), msg)
+		}
+		return Post{}, twitterPostMedia{}, errors.New(resources.Get("twitter.error.invalid_json"))
+	}
+	author := strings.TrimSpace(payload.UserName)
+	if payload.UserScreenName != "" {
+		author = strings.TrimSpace(author + " (@" + payload.UserScreenName + ")")
+	}
+	post := Post{
+		Text:   strings.TrimSpace(html.UnescapeString(strings.ReplaceAll(payload.Text, "\r\n", "\n"))),
+		Author: cleanText(author),
+		URL:    canonical,
+	}
+	urls, declared := vxTwitterMediaURLs(payload)
+	return post, twitterPostMedia{urls: urls, declared: declared}, nil
+}
+
+func extractTwitterAPIErrorMessage(body io.Reader) string {
+	data, err := io.ReadAll(io.LimitReader(body, 64*1024))
+	if err != nil || len(data) == 0 {
+		return ""
+	}
+	var payload struct {
+		Message string `json:"message"`
+		Error   string `json:"error"`
+	}
+	if json.Unmarshal(data, &payload) != nil {
+		return ""
+	}
+	return firstNonEmpty(payload.Error, payload.Message)
+}
+
+func vxTwitterMediaURLs(payload vxTwitterTweet) ([]twitterMedia, bool) {
+	declared := payload.HasMedia || len(payload.MediaExtended) > 0 || len(payload.MediaURLs) > 0
+	if !declared {
+		return nil, false
+	}
+	urls := make([]twitterMedia, 0, max(len(payload.MediaExtended), len(payload.MediaURLs)))
+	indices := make(map[string]int)
+	appendMedia := func(item twitterMedia) {
+		if item.URL == "" {
+			return
+		}
+		if index, exists := indices[item.URL]; exists {
+			if urls[index].Type == "video" && item.Type == "animation" {
+				urls[index].Type = "animation"
+			}
+			return
+		}
+		indices[item.URL] = len(urls)
+		urls = append(urls, item)
+	}
+	for _, item := range payload.MediaExtended {
+		switch strings.ToLower(strings.TrimSpace(item.Type)) {
+		case "image", "photo":
+			appendMedia(twitterMedia{URL: item.URL, Type: "photo"})
+		case "video":
+			appendMedia(twitterMedia{URL: item.URL, Type: "video"})
+		case "gif", "animated_gif":
+			appendMedia(twitterMedia{URL: item.URL, Type: "animation"})
+		}
+	}
+	if len(urls) == 0 {
+		for _, raw := range payload.MediaURLs {
+			parsed, err := url.Parse(raw)
+			if err != nil {
+				continue
+			}
+			kind := kindFromExtension(parsed.Path)
+			switch {
+			case strings.Contains(parsed.Path, "/tweet_video/"):
+				kind = "animation"
+			case kind == "" && hostMatches(parsed.Hostname(), "pbs.twimg.com"):
+				kind = "photo"
+			case kind == "" && hostMatches(parsed.Hostname(), "video.twimg.com"):
+				kind = "video"
+			}
+			if kind != "" {
+				appendMedia(twitterMedia{URL: raw, Type: kind})
+			}
+		}
+	}
+	return urls, declared
 }
 
 func (d *Downloader) downloadTwitter(ctx context.Context, value *url.URL) (Result, error) {
@@ -132,23 +327,19 @@ func (d *Downloader) downloadTwitter(ctx context.Context, value *url.URL) (Resul
 	if err != nil {
 		return Result{}, err
 	}
-	post, rawMedia, err := d.fetchTwitterPost(ctx, canonical, id)
-	if err != nil {
-		return Result{}, err
-	}
-	urls, declared, err := twitterMediaURLs(rawMedia)
+	post, media, err := d.fetchTwitterPost(ctx, canonical, id)
 	if err != nil {
 		return Result{}, err
 	}
 	result := Result{Post: &post, Caption: formatMediaCaption(post.Text, post.Author), Source: "twitter"}
-	if !declared {
+	if !media.declared {
 		if post.Text == "" {
 			return Result{}, errors.New(resources.Get("twitter.error.no_media"))
 		}
 		return result, nil
 	}
 	seen := map[string]bool{}
-	for _, candidate := range urls {
+	for _, candidate := range media.urls {
 		if seen[candidate.URL] {
 			continue
 		}

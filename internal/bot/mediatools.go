@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mmionya/nyande-bot/internal/config"
 	"github.com/mmionya/nyande-bot/internal/telegram"
 	"github.com/mmionya/nyande-bot/resources"
 	_ "golang.org/x/image/webp"
@@ -181,7 +182,7 @@ func convertVideoToRound(ctx context.Context, data []byte, name, ffmpegPath stri
 		return nil, err
 	}
 
-	execCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	execCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 
 	output := filepath.Join(tempDir, "round.mp4")
@@ -189,7 +190,7 @@ func convertVideoToRound(ctx context.Context, data []byte, name, ffmpegPath stri
 		"-protocol_whitelist", "file,pipe", "-format_whitelist", mediaInputFormats,
 		"-i", input,
 		"-vf", "crop='min(iw,ih)':'min(iw,ih)',scale=384:384,fps=30",
-		"-c:v", "libx264", "-preset", "fast", "-crf", "23",
+		"-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-threads", "1", "-pix_fmt", "yuv420p",
 		"-c:a", "aac", "-b:a", "64k",
 		"-t", "60",
 		"-movflags", "+faststart",
@@ -197,7 +198,10 @@ func convertVideoToRound(ctx context.Context, data []byte, name, ffmpegPath stri
 	)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return nil, fmt.Errorf(resources.Get("telegram.error.round_conversion"), err, strings.TrimSpace(string(out)))
+		if execCtx.Err() != nil {
+			return nil, execCtx.Err()
+		}
+		return nil, formatCommandError(resources.Get("telegram.error.round_conversion"), err, out)
 	}
 	return os.ReadFile(output)
 }
@@ -214,7 +218,7 @@ func convertAudioToVoice(ctx context.Context, data []byte, name, ffmpegPath stri
 		return nil, err
 	}
 
-	execCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	execCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 
 	output := filepath.Join(tempDir, "voice.ogg")
@@ -227,41 +231,23 @@ func convertAudioToVoice(ctx context.Context, data []byte, name, ffmpegPath stri
 	)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return nil, fmt.Errorf(resources.Get("telegram.error.voice_conversion"), err, strings.TrimSpace(string(out)))
+		if execCtx.Err() != nil {
+			return nil, execCtx.Err()
+		}
+		return nil, formatCommandError(resources.Get("telegram.error.voice_conversion"), err, out)
 	}
 	return os.ReadFile(output)
 }
 
 func convertVideoToGIF(ctx context.Context, data []byte, name, ffmpegPath string) ([]byte, error) {
-	tempDir, err := os.MkdirTemp("", "nyande-gif-*")
-	if err != nil {
-		return nil, err
-	}
-	defer os.RemoveAll(tempDir)
+	return (&Bot{cfg: config.Config{FFmpegPath: ffmpegPath}}).prepareVideoMP4(ctx, data, name, true)
+}
 
-	input := filepath.Join(tempDir, "input"+safeExtension(name, ".mp4"))
-	if err := os.WriteFile(input, data, 0o600); err != nil {
-		return nil, err
+func humanConversionError(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return errors.New(resources.Get("telegram.error.conversion_timeout"))
 	}
-
-	execCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
-	defer cancel()
-
-	output := filepath.Join(tempDir, "animation.mp4")
-	cmd := exec.CommandContext(execCtx, firstString(ffmpegPath, "ffmpeg"), "-hide_banner", "-loglevel", "error", "-nostdin",
-		"-protocol_whitelist", "file,pipe", "-format_whitelist", mediaInputFormats,
-		"-i", input,
-		"-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
-		"-an",
-		"-c:v", "libx264", "-pix_fmt", "yuv420p",
-		"-movflags", "+faststart",
-		"-y", output,
-	)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return nil, fmt.Errorf(resources.Get("telegram.error.gif_conversion"), err, strings.TrimSpace(string(out)))
-	}
-	return os.ReadFile(output)
+	return err
 }
 
 func (b *Bot) roundCommand(ctx context.Context, message *telegram.Message) error {
@@ -291,8 +277,11 @@ func (b *Bot) roundCommand(ctx context.Context, message *telegram.Message) error
 
 	roundData, err := convertVideoToRound(ctx, target.Data, target.Name, b.cfg.FFmpegPath)
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		_, sendErr := b.telegram.SendMessage(ctx, message.Chat.ID,
-			fmt.Sprintf(resources.Get("telegram.round.convert_failed"), err),
+			fmt.Sprintf(resources.Get("telegram.round.convert_failed"), humanConversionError(err)),
 			message.MessageID, nil)
 		return sendErr
 	}
@@ -333,8 +322,11 @@ func (b *Bot) voiceCommand(ctx context.Context, message *telegram.Message) error
 
 	voiceData, err := convertAudioToVoice(ctx, target.Data, target.Name, b.cfg.FFmpegPath)
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		_, sendErr := b.telegram.SendMessage(ctx, message.Chat.ID,
-			fmt.Sprintf(resources.Get("telegram.voice.convert_failed"), err),
+			fmt.Sprintf(resources.Get("telegram.voice.convert_failed"), humanConversionError(err)),
 			message.MessageID, nil)
 		return sendErr
 	}
@@ -351,6 +343,9 @@ func (b *Bot) voiceCommand(ctx context.Context, message *telegram.Message) error
 func (b *Bot) gifCommand(ctx context.Context, message *telegram.Message) error {
 	attachments, err := b.collectLLMAttachments(ctx, message)
 	if err := b.sendGIF(ctx, message, attachments, err); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		_, sendErr := b.telegram.SendMessage(ctx, message.Chat.ID, err.Error(), message.MessageID, nil)
 		return errors.Join(err, sendErr)
 	}
@@ -381,16 +376,25 @@ func (b *Bot) sendGIF(ctx context.Context, message *telegram.Message, attachment
 		return errors.New(resources.Get("telegram.gif.usage"))
 	}
 
-	gifData, err := convertVideoToGIF(ctx, target.Data, target.Name, b.cfg.FFmpegPath)
+	gifData, info, err := b.prepareVideoMP4WithInfo(ctx, target.Data, target.Name, true)
 	if err != nil {
-		return fmt.Errorf(resources.Get("telegram.gif.convert_failed"), err)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if errors.Is(err, errVideoTooLarge) {
+			return errVideoTooLarge
+		}
+		return fmt.Errorf(resources.Get("telegram.gif.convert_failed"), humanConversionError(err))
 	}
 
 	if _, err = b.telegram.SendUpload(ctx, message.Chat.ID, telegram.Upload{
-		Kind: "animation",
-		Name: "animation.mp4",
-		MIME: "video/mp4",
-		Data: gifData,
+		Kind:     "animation",
+		Name:     "animation.mp4",
+		MIME:     "video/mp4",
+		Data:     gifData,
+		Width:    info.Width,
+		Height:   info.Height,
+		Duration: info.Duration,
 	}, message.MessageID); err != nil {
 		return fmt.Errorf(resources.Get("telegram.gif.send_failed"), err)
 	}

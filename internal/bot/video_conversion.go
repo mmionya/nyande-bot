@@ -76,9 +76,20 @@ func (b *Bot) probeVideoFile(ctx context.Context, input string) (videoProbe, err
 		if probeCtx.Err() != nil {
 			return videoProbe{}, probeCtx.Err()
 		}
-		return videoProbe{}, fmt.Errorf(resources.Get("telegram.error.video_probe"), err, strings.TrimSpace(string(output)))
+		return videoProbe{}, formatCommandError(resources.Get("telegram.error.video_probe"), err, output)
 	}
 	return parseVideoProbeJSON(output)
+}
+
+func formatCommandError(template string, err error, output []byte) error {
+	detail := strings.TrimSpace(string(output))
+	if detail == "" {
+		trimmed := strings.TrimSuffix(template, ": %s")
+		if trimmed != template {
+			return fmt.Errorf(trimmed, err)
+		}
+	}
+	return fmt.Errorf(template, err, detail)
 }
 
 func parseVideoProbeJSON(data []byte) (videoProbe, error) {
@@ -166,28 +177,37 @@ func parseRoundedSeconds(candidates ...string) int {
 // prepareVideoMP4 preserves the entire video and copies compatible streams.
 // silent is used only for Telegram animations; ordinary video retains audio.
 func (b *Bot) prepareVideoMP4(ctx context.Context, data []byte, name string, silent bool) ([]byte, error) {
+	output, _, err := b.prepareVideoMP4WithInfo(ctx, data, name, silent)
+	return output, err
+}
+
+func (b *Bot) prepareVideoMP4WithInfo(ctx context.Context, data []byte, name string, silent bool) ([]byte, videoProbe, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, videoProbe{}, err
 	}
 	limit := b.videoFileLimit()
 	if int64(len(data)) > limit {
-		return nil, errVideoTooLarge
+		return nil, videoProbe{}, errVideoTooLarge
 	}
 	directory, err := os.MkdirTemp("", "nyande-video-*")
 	if err != nil {
-		return nil, err
+		return nil, videoProbe{}, err
 	}
 	defer os.RemoveAll(directory)
 	input := filepath.Join(directory, "input"+safeExtension(name, ".bin"))
 	if err := os.WriteFile(input, data, 0o600); err != nil {
-		return nil, err
+		return nil, videoProbe{}, err
 	}
 	info, err := b.probeVideoFile(ctx, input)
 	if err != nil {
-		return nil, err
+		return nil, videoProbe{}, err
 	}
 	if !info.HasVideo {
-		return nil, errors.New(resources.Get("telegram.error.video_missing"))
+		return nil, videoProbe{}, errors.New(resources.Get("telegram.error.video_missing"))
+	}
+	// Already a silent H.264 MP4 animation: skip ffmpeg completely.
+	if silent && !info.HasAudio && info.VideoCodec == "h264" && info.PixelFormat == "yuv420p" && strings.Contains(info.FormatName, "mp4") {
+		return data, info, nil
 	}
 	output := filepath.Join(directory, "video.mp4")
 	arguments := []string{
@@ -195,7 +215,8 @@ func (b *Bot) prepareVideoMP4(ctx context.Context, data []byte, name string, sil
 		"-protocol_whitelist", "file,pipe", "-format_whitelist", videoInputFormats,
 		"-i", input, "-map", "0:V:0",
 	}
-	if info.VideoCodec == "h264" && info.PixelFormat == "yuv420p" {
+	reencodeVideo := info.VideoCodec != "h264" || info.PixelFormat != "yuv420p"
+	if !reencodeVideo {
 		arguments = append(arguments, "-c:v", "copy")
 	} else {
 		arguments = append(arguments, "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-threads", "1",
@@ -231,29 +252,37 @@ func (b *Bot) prepareVideoMP4(ctx context.Context, data []byte, name string, sil
 	for {
 		select {
 		case <-ticker.C:
-			if info, err := os.Stat(output); err == nil && info.Size() > limit {
+			if stat, err := os.Stat(output); err == nil && stat.Size() > limit {
 				cancel()
 				<-done
-				return nil, errVideoTooLarge
+				return nil, videoProbe{}, errVideoTooLarge
 			}
 		case result := <-done:
 			if result.err != nil {
 				if execCtx.Err() != nil {
-					return nil, execCtx.Err()
+					return nil, videoProbe{}, execCtx.Err()
 				}
-				return nil, fmt.Errorf(resources.Get("telegram.error.video_conversion"), result.err, strings.TrimSpace(string(result.output)))
+				return nil, videoProbe{}, formatCommandError(resources.Get("telegram.error.video_conversion"), result.err, result.output)
 			}
 			if err := ctx.Err(); err != nil {
-				return nil, err
+				return nil, videoProbe{}, err
 			}
-			info, err := os.Stat(output)
+			stat, err := os.Stat(output)
 			if err != nil {
-				return nil, err
+				return nil, videoProbe{}, err
 			}
-			if info.Size() > limit {
-				return nil, errVideoTooLarge
+			if stat.Size() > limit {
+				return nil, videoProbe{}, errVideoTooLarge
 			}
-			return os.ReadFile(output)
+			converted, err := os.ReadFile(output)
+			if err != nil {
+				return nil, videoProbe{}, err
+			}
+			if reencodeVideo {
+				info.Width += info.Width % 2
+				info.Height += info.Height % 2
+			}
+			return converted, info, nil
 		}
 	}
 }

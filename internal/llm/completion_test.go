@@ -146,3 +146,99 @@ func TestLengthRetryIsCappedAndHonorsConfiguredLimit(t *testing.T) {
 		})
 	}
 }
+
+func TestMalformedToolCallArgumentsAreSanitizedBeforeNextStep(t *testing.T) {
+	requests, executed := 0, 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		var payload struct {
+			Messages []struct {
+				Role      string     `json:"role"`
+				Content   any        `json:"content"`
+				ToolCalls []toolCall `json:"tool_calls"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatal(err)
+		}
+		switch requests {
+		case 1:
+			// Simulate a model emitting malformed JSON in create_file arguments.
+			fmt.Fprint(w, `{"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"dup","type":"function","function":{"name":"create_file","arguments":"{\"filename\":\"a.py\",\"content\":\"unterminated"}},{"id":"dup","type":"","function":{"name":"create_file","arguments":{"filename":"b.py","content":"ok"}}}]}}]}`)
+		case 2:
+			seenAssistant := false
+			toolResults := 0
+			for _, msg := range payload.Messages {
+				if msg.Role == "assistant" && len(msg.ToolCalls) == 2 {
+					seenAssistant = true
+					if msg.ToolCalls[0].ID == msg.ToolCalls[1].ID {
+						t.Fatalf("duplicate tool call IDs were not deduplicated: %+v", msg.ToolCalls)
+					}
+					for _, tc := range msg.ToolCalls {
+						if tc.Type != "function" {
+							t.Fatalf("missing tool call type: %+v", tc)
+						}
+						argStr, ok := tc.Function.Arguments.(string)
+						if !ok || !json.Valid([]byte(argStr)) {
+							t.Fatalf("assistant tool call echoed invalid JSON arguments: %#v", tc.Function.Arguments)
+						}
+					}
+				}
+				if msg.Role == "tool" {
+					toolResults++
+				}
+			}
+			if !seenAssistant || toolResults != 2 {
+				t.Fatalf("expected sanitized assistant tool calls and 2 tool observations, got seen=%v tools=%d", seenAssistant, toolResults)
+			}
+			fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"Готово!"}}]}`)
+		default:
+			t.Fatalf("unexpected request %d", requests)
+		}
+	}))
+	defer server.Close()
+
+	client := New(config.Config{LLMEnabled: true, LLMBaseURL: server.URL, LLMModel: "test", LLMTimeout: time.Second})
+	answer, err := client.Ask(context.Background(), Request{
+		ChatID: 7,
+		Text:   "Сделай файлы",
+		Tools: []Tool{{
+			Name: "create_file",
+			Execute: func(_ context.Context, args map[string]string) (string, error) {
+				executed++
+				if args["filename"] != "b.py" {
+					t.Fatalf("malformed tool call should not execute tool: args=%+v", args)
+				}
+				return "sent b.py", nil
+			},
+		}},
+	})
+	if err != nil || answer != "Готово!" || requests != 2 || executed != 1 {
+		t.Fatalf("answer=%q err=%v requests=%d executed=%d", answer, err, requests, executed)
+	}
+}
+
+func TestCompleteJSONRetriesOnLengthLimit(t *testing.T) {
+	var limits []int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			MaxTokens int `json:"max_tokens"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatal(err)
+		}
+		limits = append(limits, payload.MaxTokens)
+		if len(limits) == 1 {
+			fmt.Fprint(w, `{"choices":[{"finish_reason":"length","message":{"content":"","reasoning":"thinking..."}}]}`)
+			return
+		}
+		fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"{\"add\":[],\"update\":[],\"delete\":[]}"}}]}`)
+	}))
+	defer server.Close()
+
+	client := New(config.Config{LLMEnabled: true, LLMBaseURL: server.URL, LLMModel: "test", LLMTimeout: time.Second})
+	out, err := client.CompleteJSON(context.Background(), "sys", "usr", 1024)
+	if err != nil || out != `{"add":[],"update":[],"delete":[]}` || !reflect.DeepEqual(limits, []int{1024, 4096}) {
+		t.Fatalf("out=%q err=%v limits=%v", out, err, limits)
+	}
+}

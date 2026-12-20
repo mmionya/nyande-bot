@@ -13,6 +13,7 @@ import (
 	"github.com/mmionya/nyande-bot/internal/access"
 	"github.com/mmionya/nyande-bot/internal/reminders"
 	"github.com/mmionya/nyande-bot/internal/telegram"
+	"github.com/mmionya/nyande-bot/resources"
 )
 
 func TestBannedTelegramUserCannotUseBot(t *testing.T) {
@@ -273,5 +274,66 @@ func TestBotOwnerHasAdminRightsInAnyGroup(t *testing.T) {
 	}
 	if len(messages) < 2 || !strings.Contains(messages[0], "только тот") || !strings.Contains(messages[1], "Останавливаю") {
 		t.Fatalf("unexpected /agentstop replies: %v", messages)
+	}
+}
+
+func TestBotOwnerGetsFeminineOwnerPromptInLLM(t *testing.T) {
+	store, err := access.Open(filepath.Join(t.TempDir(), "bans.json"), []string{"777"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := concurrentTestBot()
+	b.access = store
+	b.cfg.LLMTriggerWords = []string{"мяу"}
+
+	var lastSystem string
+	previous := http.DefaultTransport
+	http.DefaultTransport = moderationTransport(func(r *http.Request) (*http.Response, error) {
+		switch {
+		case r.URL.Hostname() == "llm.test":
+			var payload struct {
+				Messages []struct {
+					Role    string `json:"role"`
+					Content any    `json:"content"`
+				} `json:"messages"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+				t.Fatal(err)
+			}
+			if len(payload.Messages) > 0 {
+				lastSystem, _ = payload.Messages[0].Content.(string)
+			}
+			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"choices":[{"message":{"content":"мяу :3"}}]}`))}, nil
+		case strings.HasSuffix(r.URL.Path, "/sendChatAction"):
+			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"ok":true,"result":true}`))}, nil
+		default:
+			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"ok":true,"result":{"message_id":1}}`))}, nil
+		}
+	})
+	t.Cleanup(func() { http.DefaultTransport = previous })
+
+	ownerInstr := resources.Get("llm.prompt.owner_instruction")
+	group := telegram.Chat{ID: -1001, Type: "supergroup"}
+
+	// Owner speaking in a group chat gets the feminine owner instruction.
+	lastSystem = ""
+	if err := b.handleLLM(context.Background(), &telegram.Message{
+		MessageID: 1, Chat: group, From: &telegram.User{ID: 777, FirstName: "momoka"}, Text: "мяу привет",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(lastSystem, ownerInstr) {
+		t.Fatalf("owner system prompt missing owner instruction: %q", lastSystem)
+	}
+
+	// Non-owner even with the same display name must NOT get the owner instruction.
+	lastSystem = ""
+	if err := b.handleLLM(context.Background(), &telegram.Message{
+		MessageID: 2, Chat: group, From: &telegram.User{ID: 888, FirstName: "momoka"}, Text: "мяу привет",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(lastSystem, ownerInstr) {
+		t.Fatalf("non-owner unexpectedly received owner instruction: %q", lastSystem)
 	}
 }

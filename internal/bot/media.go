@@ -168,19 +168,22 @@ func (b *Bot) sendDownloadedMedia(ctx context.Context, message *telegram.Message
 
 func downloadErrorDiagnostic(full string) string {
 	var errorLines []string
+	var contextLines []string
 	var nonWarningLines []string
 	for _, rawLine := range strings.Split(full, "\n") {
 		trimmed := strings.TrimSpace(rawLine)
-		if strings.HasPrefix(trimmed, "warning:") {
+		if trimmed == "" || strings.HasPrefix(trimmed, "warning:") || strings.Contains(trimmed, ": warning:") {
 			continue
 		}
 		if idx := strings.Index(trimmed, "error: "); idx >= 0 {
 			errorLines = append(errorLines, trimmed[idx+len("error: "):])
+		} else if !strings.HasPrefix(trimmed, "yt-dlp failed:") && !strings.HasPrefix(trimmed, "[") {
+			contextLines = append(contextLines, trimmed)
 		}
 		nonWarningLines = append(nonWarningLines, trimmed)
 	}
 	if len(errorLines) > 0 {
-		return strings.Join(errorLines, "\n")
+		return strings.Join(append(contextLines, errorLines...), "\n")
 	}
 	return strings.Join(nonWarningLines, "\n")
 }
@@ -211,20 +214,25 @@ func humanDownloadError(rawURL string, err error) string {
 		return resources.Get("downloader.error.downloader_internal")
 	case containsAny(diag, "timeout", "deadline", "timed out"):
 		return resources.Get("downloader.error.timeout")
-	case containsAny(diag, "http error 429", "http 429", "too many requests", "rate-limited", "rate limit"):
+	case containsAny(diag, "http error 429", "http 429", "too many requests", "rate-limited", "rate limit", "free api limit"):
 		return resources.Get("downloader.error.rate_limit")
 	case containsAny(diag, "account authentication is required", "login required", "sign in to",
-		"requires authentication", "private post", "private account", "protected tweet",
+		"requires authentication", "private post", "private account", "private video", "video is private",
+		"protected tweet", "private_tweet", "private tweet", "login to view", "log in to view",
 		"age-restricted", "only available for registered users"):
 		return resources.Get("downloader.error.auth_required")
 	case containsAny(diag, "http error 403", "http 403", "403: forbidden", "403: blocked", "access denied"):
 		return resources.Get("downloader.error.forbidden")
-	case containsAny(diag, "404", "not found", "has been deleted", "has been removed", "does not exist"):
+	case containsAny(diag, "404", "not found", "has been deleted", "has been removed", "does not exist", "url parsing is failed"):
 		return resources.Get("downloader.error.not_found")
 	case containsAny(diag, "returned no media", "no downloadable media", "no valid media urls",
 		"no trusted media", "no public pin data", "no public note data", "no public video url",
 		"produced no supported media", "unsupported photo format"):
 		return resources.Get("downloader.error.no_media")
+	case containsAny(diag, "http error 500", "http error 502", "http error 503", "http error 504",
+		"http 500", "http 502", "http 503", "http 504", "invalid response", "invalid json",
+		"connection reset", "connection refused", "unexpected eof"):
+		return resources.Get("downloader.error.upstream_unavailable")
 	case strings.Contains(full, "instagram download failed"):
 		return resources.Get("downloader.error.instagram_failed")
 	default:
@@ -417,7 +425,7 @@ func (b *Bot) handleLLMRequest(ctx context.Context, message *telegram.Message, a
 		rpEndpoint = b.rpEndpoint()
 	}
 	answer, err := b.llm.Ask(ctx, llm.Request{
-		ChatID: message.Chat.ID, UserName: userName, Text: text,
+		ChatID: message.Chat.ID, UserName: userName, IsOwner: b.isBotOwner(message), Text: text,
 		ReplyContext:   replyContext(message),
 		StickerContext: stickerContext,
 		Images:         images, Transcripts: transcripts, Memories: memories, ChatMemories: chatMemories, Tools: tools,

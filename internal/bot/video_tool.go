@@ -82,9 +82,15 @@ func (b *Bot) sendVideo(ctx context.Context, message *telegram.Message, attachme
 		}
 		return errors.New(resources.Get("telegram.video.usage"))
 	}
-	data, err := b.prepareVideoMP4(ctx, target.Data, target.Name, false)
+	data, info, err := b.prepareVideoMP4WithInfo(ctx, target.Data, target.Name, false)
 	if err != nil {
-		return fmt.Errorf(resources.Get("telegram.video.convert_failed"), err)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if errors.Is(err, errVideoTooLarge) {
+			return errVideoTooLarge
+		}
+		return fmt.Errorf(resources.Get("telegram.video.convert_failed"), humanConversionError(err))
 	}
 	name := filepath.Base(strings.ReplaceAll(target.Name, "\\", "/"))
 	stem := strings.TrimSpace(strings.TrimSuffix(name, filepath.Ext(name)))
@@ -98,6 +104,7 @@ func (b *Bot) sendVideo(ctx context.Context, message *telegram.Message, attachme
 	}
 	sent, err := b.telegram.SendUpload(ctx, message.Chat.ID, telegram.Upload{
 		Kind: attachment.Kind, Name: attachment.Name, MIME: attachment.MIME, Data: attachment.Data, Caption: caption,
+		Width: info.Width, Height: info.Height, Duration: info.Duration,
 	}, message.MessageID)
 	if err != nil {
 		return fmt.Errorf(resources.Get("telegram.video.send_failed"), err)

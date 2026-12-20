@@ -423,6 +423,8 @@ func retryable(err error) bool {
 	return strings.Contains(text, "timeout") || strings.Contains(text, "temporar") ||
 		strings.Contains(text, "connection") || strings.Contains(text, "http 429") ||
 		strings.Contains(text, "http 5") ||
+		strings.Contains(text, "free api limit") || strings.Contains(text, "rate limit") ||
+		strings.Contains(text, "rate-limited") || strings.Contains(text, "too many requests") ||
 		strings.Contains(text, "unable to download video data: http 403")
 }
 

@@ -237,6 +237,10 @@ func (d *Downloader) downloadYTDLPAttempt(ctx context.Context, value *url.URL, f
 	source := "ytdlp"
 	if isYouTube {
 		source = "youtube"
+	} else if IsTikTok(value) {
+		source = "tiktok"
+	} else if IsTwitter(value) {
+		source = "twitter"
 	} else if IsReddit(value) {
 		source = "reddit"
 	} else if IsInstagram(value) {

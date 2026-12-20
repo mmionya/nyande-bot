@@ -39,6 +39,7 @@ type Image struct {
 type Request struct {
 	ChatID         int64
 	UserName       string
+	IsOwner        bool   // True only when the current message author is a configured bot owner.
 	Text           string
 	ReplyContext   string // Request-only quoted context; excluded from conversation history.
 	StickerContext string // Request-only instructions about sticker frames and visible text.
@@ -277,6 +278,15 @@ func (c *Client) Ask(ctx context.Context, request Request) (string, error) {
 		systemPrompt = resources.Get("llm.default_system_prompt")
 	}
 	systemPrompt += "\n\n" + currentTime(c.cfg.LLMTimezone) + resources.Get("llm.prompt.current_date_instruction")
+	if request.IsOwner {
+		ownerPrompt := strings.TrimSpace(c.cfg.LLMOwnerPrompt)
+		if ownerPrompt == "" {
+			ownerPrompt = resources.Get("llm.prompt.owner_instruction")
+		}
+		if ownerPrompt != "" {
+			systemPrompt += "\n\n" + ownerPrompt
+		}
+	}
 	if c.webSearchAvailableFor(ep) {
 		systemPrompt += resources.Get("llm.prompt.web_search_instruction")
 		if request.Agent == nil {
@@ -394,10 +404,11 @@ func (c *Client) Ask(ctx context.Context, request Request) (string, error) {
 			log.Printf(resources.Get("llm.log.answer_completed"), request.ChatID, time.Since(started).Milliseconds(), len([]rune(answer)))
 			return answer, nil
 		}
+		calls, callArgErrs := normalizeToolCalls(calls, step)
 		messages = append(messages, chatMessage{
 			Role: "assistant", Content: stripReasoning(choice.Message.Content), ToolCalls: calls,
 		})
-		for _, call := range calls {
+		for idx, call := range calls {
 			if err := ctx.Err(); err != nil {
 				return "", err
 			}
@@ -414,6 +425,10 @@ func (c *Client) Ask(ctx context.Context, request Request) (string, error) {
 				run.toolCalls++
 				toolFailed = true
 				result = resources.Get("llm.prompt.unknown_tool")
+			case callArgErrs[idx] != nil:
+				run.toolCalls++
+				toolFailed = true
+				result = fmt.Sprintf("Error: invalid JSON arguments for tool %s (%v); retry with a valid JSON object.", call.Function.Name, callArgErrs[idx])
 			case request.Agent != nil && repeated:
 				run.toolCalls++
 				result = cached
@@ -538,14 +553,29 @@ func (c *Client) CompleteJSON(ctx context.Context, systemPrompt, userPrompt stri
 	}
 	ep := c.defaultEndpoint()
 	ep.temperature = 0.2
-	response, err := c.completeAttemptWithEndpoint(ctx, ep, messages, nil, false, maxTokens)
-	if err != nil {
-		return "", err
+	retryTokens := min(8192, max(4096, maxTokens*4))
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		response, err := c.completeAttemptWithEndpoint(ctx, ep, messages, nil, false, maxTokens)
+		if err != nil {
+			return "", err
+		}
+		if len(response.Choices) == 0 {
+			return "", errors.New(resources.Get("llm.error.no_choices"))
+		}
+		choice := response.Choices[0]
+		if choice.FinishReason == "length" && retryTokens > maxTokens {
+			log.Printf(resources.Get("llm.log.retry_output_limit"), retryTokens)
+			maxTokens = retryTokens
+			continue
+		}
+		if choice.FinishReason == "length" {
+			return "", errAnswerLimit
+		}
+		return formatAnswer(choice.Message.Content), nil
 	}
-	if len(response.Choices) == 0 {
-		return "", errors.New(resources.Get("llm.error.no_choices"))
-	}
-	return formatAnswer(response.Choices[0].Message.Content), nil
 }
 
 func (c *Client) completeAttempt(ctx context.Context, messages []chatMessage, tools []map[string]any, allowTools bool, maxTokens int) (completionResponse, error) {
@@ -919,6 +949,56 @@ func parseOffset(value string) *time.Location {
 		seconds = -seconds
 	}
 	return time.FixedZone(value, seconds)
+}
+
+func normalizeToolCalls(raw []toolCall, step int) ([]toolCall, []error) {
+	normalized := make([]toolCall, len(raw))
+	parseErrs := make([]error, len(raw))
+	seenIDs := make(map[string]bool, len(raw))
+	for index, call := range raw {
+		if strings.TrimSpace(call.Type) == "" {
+			call.Type = "function"
+		}
+		id := strings.TrimSpace(call.ID)
+		if id == "" || seenIDs[id] {
+			id = fmt.Sprintf("call_%d_%d", step, index)
+		}
+		seenIDs[id] = true
+		call.ID = id
+		argsJSON, err := normalizeToolCallArguments(call.Function.Arguments)
+		call.Function.Arguments = argsJSON
+		normalized[index] = call
+		parseErrs[index] = err
+	}
+	return normalized, parseErrs
+}
+
+func normalizeToolCallArguments(raw any) (string, error) {
+	switch value := raw.(type) {
+	case nil:
+		return "{}", nil
+	case string:
+		trimmed := strings.TrimSpace(value)
+		if trimmed == "" {
+			return "{}", nil
+		}
+		var decoded map[string]any
+		if err := json.Unmarshal([]byte(trimmed), &decoded); err != nil {
+			return "{}", err
+		}
+		if decoded == nil {
+			return "{}", nil
+		}
+		return trimmed, nil
+	case map[string]any:
+		data, err := json.Marshal(value)
+		if err != nil {
+			return "{}", err
+		}
+		return string(data), nil
+	default:
+		return "{}", fmt.Errorf("unexpected tool arguments type %T", raw)
+	}
 }
 
 func decodeArguments(raw any) map[string]string {

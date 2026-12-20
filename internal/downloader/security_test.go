@@ -55,6 +55,10 @@ func TestSocialRedirectsRejectPrivateTargetsBeforeDispatch(t *testing.T) {
 			_, _, err := d.fetchTwitterPost(context.Background(), "https://x.com/cat/status/123", "123")
 			return err
 		}},
+		{"VxTwitter API", func(d *Downloader) error {
+			_, _, err := d.fetchVxTwitterPost(context.Background(), "https://x.com/cat/status/123", "123")
+			return err
+		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			for _, target := range []string{server.URL, "http://100.100.100.200/private"} {

@@ -4,11 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
+	"os"
+	"os/exec"
 	"strings"
 	"time"
 
+	"github.com/mmionya/nyande-bot/internal/publichttp"
 	"github.com/mmionya/nyande-bot/resources"
 )
 
@@ -31,14 +35,53 @@ type tikWMData struct {
 }
 
 func (d *Downloader) downloadTikTok(ctx context.Context, value *url.URL) (Result, error) {
-	if err := d.waitTikTok(ctx); err != nil {
-		return Result{}, err
-	}
 	if hostMatches(value.Hostname(), "tt.site") {
 		// TikWM does not recognize tt.site, but TikTok accepts the same share path.
 		canonical := *value
 		canonical.Host = "www.tiktok.com"
 		value = &canonical
+	}
+	result, err := d.downloadTikWM(ctx, value)
+	if err == nil {
+		return result, nil
+	}
+	if ctx.Err() != nil || errors.Is(err, publichttp.ErrUnsafeAddress) || terminalDownloadError(err) {
+		return Result{}, err
+	}
+	// Shared-IP callers can collide with TikWM's 1 req/s free API limit.
+	// Retry once after waiting a full interval before falling back to yt-dlp
+	// (which also keeps TikTok photo slideshows working).
+	if isTikWMRateLimit(err) {
+		retryResult, retryErr := d.downloadTikWM(ctx, value)
+		if retryErr == nil {
+			return retryResult, nil
+		}
+		if ctx.Err() != nil || errors.Is(retryErr, publichttp.ErrUnsafeAddress) || terminalDownloadError(retryErr) {
+			return Result{}, retryErr
+		}
+		err = retryErr
+	}
+	log.Printf(resources.Get("downloader.log.tiktok_fallback"), err)
+	ytResult, ytErr := d.downloadYTDLP(ctx, value)
+	if ytErr == nil {
+		ytResult.Source = "tiktok"
+		return ytResult, nil
+	}
+	if ctx.Err() != nil {
+		return Result{}, ctx.Err()
+	}
+	if terminalDownloadError(ytErr) {
+		return Result{}, ytErr
+	}
+	if errors.Is(ytErr, exec.ErrNotFound) || errors.Is(ytErr, os.ErrNotExist) {
+		return Result{}, err
+	}
+	return Result{}, errors.Join(err, ytErr)
+}
+
+func (d *Downloader) downloadTikWM(ctx context.Context, value *url.URL) (Result, error) {
+	if err := d.waitTikTok(ctx); err != nil {
+		return Result{}, err
 	}
 	form := url.Values{"url": {value.String()}, "hd": {"1"}}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://www.tikwm.com/api/", strings.NewReader(form.Encode()))
@@ -61,51 +104,126 @@ func (d *Downloader) downloadTikTok(ctx context.Context, value *url.URL) (Result
 		return Result{}, fmt.Errorf(resources.Get("downloader.error.tikwm_invalid_response"), err)
 	}
 	if payload.Code != 0 {
+		if isTikWMRateLimitMessage(payload.Msg) {
+			d.markTikTokRateLimit()
+		}
 		return Result{}, fmt.Errorf(resources.Get("downloader.error.tikwm_could_not_process_post"), payload.Msg)
 	}
 
-	mediaURLs := payload.Data.Images
-	expected := "photo"
-	if len(mediaURLs) == 0 {
-		expected = "video"
-		video := firstNonEmpty(payload.Data.HDPlay, payload.Data.Play, payload.Data.WMPlay)
-		if video != "" {
-			mediaURLs = []string{video}
+	var items []Media
+	if len(payload.Data.Images) > 0 {
+		items = make([]Media, 0, len(payload.Data.Images))
+		for _, raw := range payload.Data.Images {
+			parsed, ok := parseTikWMURL(raw)
+			if !ok {
+				continue
+			}
+			item, err := d.fetchMedia(ctx, parsed.String(), "photo")
+			if err != nil {
+				return Result{}, err
+			}
+			items, err = d.appendMedia(items, item)
+			if err != nil {
+				return Result{}, err
+			}
+			if len(items) >= d.cfg.MaxMediaItems {
+				break
+			}
 		}
-	}
-	if len(mediaURLs) == 0 {
-		return Result{}, errors.New(resources.Get("tiktok.error.no_media"))
-	}
-	items := make([]Media, 0, len(mediaURLs))
-	for _, raw := range mediaURLs {
-		if strings.HasPrefix(raw, "/") {
-			raw = "https://www.tikwm.com" + raw
+		if len(items) == 0 {
+			return Result{}, errors.New(resources.Get("downloader.error.tikwm_returned_no_valid_media_urls"))
 		}
-		parsed, err := url.Parse(raw)
-		if err != nil || parsed.Scheme != "https" {
-			continue
+	} else {
+		candidates := uniqueNonEmpty(payload.Data.HDPlay, payload.Data.Play, payload.Data.WMPlay)
+		if len(candidates) == 0 {
+			return Result{}, errors.New(resources.Get("tiktok.error.no_media"))
 		}
-		item, err := d.fetchMedia(ctx, parsed.String(), expected)
-		if err != nil {
-			return Result{}, err
-		}
-		items, err = d.appendMedia(items, item)
-		if err != nil {
-			return Result{}, err
-		}
-		if len(items) >= d.cfg.MaxMediaItems {
+		var videoErr error
+		var validCandidate bool
+		for _, raw := range candidates {
+			parsed, ok := parseTikWMURL(raw)
+			if !ok {
+				continue
+			}
+			validCandidate = true
+			item, err := d.fetchMedia(ctx, parsed.String(), "video")
+			if err != nil {
+				if ctx.Err() != nil || errors.Is(err, publichttp.ErrUnsafeAddress) {
+					return Result{}, err
+				}
+				videoErr = errors.Join(videoErr, err)
+				continue
+			}
+			items, err = d.appendMedia(items, item)
+			if err != nil {
+				return Result{}, err
+			}
 			break
 		}
+		if len(items) == 0 {
+			if !validCandidate {
+				return Result{}, errors.New(resources.Get("downloader.error.tikwm_returned_no_valid_media_urls"))
+			}
+			return Result{}, videoErr
+		}
 	}
-	if len(items) == 0 {
-		return Result{}, errors.New(resources.Get("downloader.error.tikwm_returned_no_valid_media_urls"))
-	}
+
 	author := strings.TrimSpace(payload.Data.Author.Nickname)
 	if handle := strings.TrimSpace(payload.Data.Author.UniqueID); handle != "" {
 		author = strings.TrimSpace(author + " (@" + handle + ")")
 	}
 	caption := formatMediaCaption(cleanText(payload.Data.Title), cleanText(author))
 	return Result{Items: items, Caption: caption, Source: "tiktok"}, nil
+}
+
+func parseTikWMURL(raw string) (*url.URL, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, false
+	}
+	if strings.HasPrefix(raw, "/") {
+		raw = "https://www.tikwm.com" + raw
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Scheme != "https" {
+		return nil, false
+	}
+	return parsed, true
+}
+
+func uniqueNonEmpty(values ...string) []string {
+	result := make([]string, 0, len(values))
+	seen := make(map[string]bool, len(values))
+	for _, value := range values {
+		trimmed := strings.TrimSpace(value)
+		if trimmed == "" || seen[trimmed] {
+			continue
+		}
+		seen[trimmed] = true
+		result = append(result, trimmed)
+	}
+	return result
+}
+
+func isTikWMRateLimit(err error) bool {
+	if err == nil {
+		return false
+	}
+	return isTikWMRateLimitMessage(err.Error())
+}
+
+func isTikWMRateLimitMessage(msg string) bool {
+	lower := strings.ToLower(msg)
+	return strings.Contains(lower, "free api limit") ||
+		strings.Contains(lower, "rate limit") ||
+		strings.Contains(lower, "too many requests") ||
+		strings.Contains(lower, "http 429")
+}
+
+func (d *Downloader) markTikTokRateLimit() {
+	d.apiMu.Lock()
+	d.lastTikTok = time.Now()
+	d.apiMu.Unlock()
 }
 
 func (d *Downloader) waitTikTok(ctx context.Context) error {

@@ -21,7 +21,7 @@ func twitterTestDownloader(t *testing.T, body string) (*Downloader, *int) {
 	d := New(config.Config{RetryAttempts: 1, MaxFileSize: 1024, MaxMediaItems: 10})
 	d.client.Transport = mediaRedirectTransport(func(r *http.Request) (*http.Response, error) {
 		calls++
-		if r.Method != http.MethodGet || r.URL.String() != "https://api.fxtwitter.com/status/123" {
+		if r.Method != http.MethodGet || (r.URL.String() != "https://api.fxtwitter.com/status/123" && r.URL.String() != "https://api.vxtwitter.com/Twitter/status/123") {
 			t.Errorf("unexpected metadata request: %s %s", r.Method, r.URL)
 		}
 		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
@@ -194,7 +194,7 @@ func TestTwitterInvalidOrUnavailableMediaIsNotATextPost(t *testing.T) {
 	} {
 		d, calls := twitterTestDownloader(t, body)
 		result, err := d.Download(context.Background(), "https://x.com/alice/status/123")
-		if err == nil || result.Post != nil || *calls != 1 {
+		if err == nil || result.Post != nil || *calls < 1 || *calls > 2 {
 			t.Fatalf("invalid response became a text post: body=%s result=%+v calls=%d err=%v", body, result, *calls, err)
 		}
 	}
@@ -249,7 +249,78 @@ func TestTwitterPostCancellationAndHTTPFailure(t *testing.T) {
 		*calls++
 		return &http.Response{StatusCode: 503, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("unavailable")), Request: r}, nil
 	})
-	if _, err := d.TwitterPost(context.Background(), "https://x.com/alice/status/123"); err == nil || *calls != 2 {
+	if _, err := d.TwitterPost(context.Background(), "https://x.com/alice/status/123"); err == nil || *calls != 4 {
 		t.Fatalf("calls=%d err=%v", *calls, err)
+	}
+}
+
+func TestTwitterFallsBackToVxTwitterOnFxTwitter404(t *testing.T) {
+	mediaURL, _ := url.Parse("https://pbs.twimg.com/media/sample.jpg")
+	if !isPublicURL(context.Background(), mediaURL) {
+		t.Skip("public Twitter CDN DNS unavailable; HTTP requests are mocked")
+	}
+	d := New(config.Config{RetryAttempts: 1, MaxFileSize: 1024, MaxMediaItems: 10})
+	fxCalls, vxCalls, mediaCalls := 0, 0, 0
+	d.client.Transport = mediaRedirectTransport(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Hostname() {
+		case "api.fxtwitter.com":
+			fxCalls++
+			return &http.Response{
+				StatusCode: http.StatusNotFound,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"code":404,"message":"NOT_FOUND","tweet":null}`)),
+				Request:    r,
+			}, nil
+		case "api.vxtwitter.com":
+			vxCalls++
+			if r.URL.Path != "/Twitter/status/123" {
+				t.Errorf("unexpected vxtwitter path: %s", r.URL.Path)
+			}
+			body := `{"tweetID":"123","text":"Coffee &amp; art","user_name":"Artist","user_screen_name":"artist_r18","hasMedia":true,"mediaURLs":["https://pbs.twimg.com/media/sample.jpg"],"media_extended":[{"type":"image","url":"https://pbs.twimg.com/media/sample.jpg"}]}`
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(body)),
+				Request:    r,
+			}, nil
+		case "pbs.twimg.com":
+			mediaCalls++
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"image/jpeg"}},
+				Body:       io.NopCloser(strings.NewReader("jpeg bytes")),
+				Request:    r,
+			}, nil
+		default:
+			t.Fatalf("unexpected request: %s", r.URL)
+			return nil, nil
+		}
+	})
+
+	result, err := d.Download(context.Background(), "https://x.com/artist_r18/status/123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fxCalls != 1 || vxCalls != 1 || mediaCalls != 1 {
+		t.Fatalf("fx=%d vx=%d media=%d", fxCalls, vxCalls, mediaCalls)
+	}
+	if result.Source != "twitter" || len(result.Items) != 1 || result.Items[0].Kind != "photo" || string(result.Items[0].Data) != "jpeg bytes" {
+		t.Fatalf("unexpected result: %+v", result)
+	}
+	if result.Post == nil || result.Post.Text != "Coffee & art" || result.Post.Author != "Artist (@artist_r18)" {
+		t.Fatalf("unexpected post: %+v", result.Post)
+	}
+
+	// Verify VxTwitter HTML 404 page produces a clean 404 error.
+	dHTML := New(config.Config{RetryAttempts: 1, MaxFileSize: 1024, MaxMediaItems: 10})
+	dHTML.client.Transport = mediaRedirectTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Hostname() == "api.fxtwitter.com" {
+			return &http.Response{StatusCode: 404, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"code":404,"message":"NOT_FOUND"}`)), Request: r}, nil
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/html"}}, Body: io.NopCloser(strings.NewReader(`<!DOCTYPE html><html>Failed to scan your link!</html>`)), Request: r}, nil
+	})
+	_, err = dHTML.TwitterPost(context.Background(), "https://x.com/alice/status/123")
+	if err == nil || !strings.Contains(err.Error(), "404") {
+		t.Fatalf("expected 404 error when both providers fail, got %v", err)
 	}
 }

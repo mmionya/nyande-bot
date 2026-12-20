@@ -251,7 +251,7 @@ func (b *Bot) runChatSleep(ctx context.Context, chatID int64, manual bool) (slee
 	userPrompt := fmt.Sprintf("Existing shared chat memories (JSON):\n%s\n\nRecent chat transcript:\n%s",
 		string(existingJSON), transcript.String())
 
-	raw, err := b.llm.CompleteJSON(ctx, sleepSystemPrompt, userPrompt, 1024)
+	raw, err := b.llm.CompleteJSON(ctx, sleepSystemPrompt, userPrompt, 4096)
 	if err != nil {
 		return sleepReport{}, err
 	}
@@ -361,6 +361,13 @@ func parseSleepPlan(raw string) (sleepPlan, error) {
 	}
 	var plan sleepPlan
 	if err := json.Unmarshal([]byte(cleaned), &plan); err != nil {
+		start := strings.IndexByte(cleaned, '{')
+		end := strings.LastIndexByte(cleaned, '}')
+		if start >= 0 && end > start {
+			if err2 := json.Unmarshal([]byte(cleaned[start:end+1]), &plan); err2 == nil {
+				return plan, nil
+			}
+		}
 		return sleepPlan{}, fmt.Errorf("parse sleep plan JSON: %w", err)
 	}
 	return plan, nil
