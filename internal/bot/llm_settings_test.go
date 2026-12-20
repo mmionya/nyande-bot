@@ -274,3 +274,80 @@ func TestLLMChatSettingsChannelRepliesCoexistAndPersist(t *testing.T) {
 		t.Fatalf("toggling channel replies on clobbered state")
 	}
 }
+
+func TestLLMChatSettingsTriggerWordsPersistAndReset(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "llm.json")
+	s, err := loadLLMChatSettings(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var absent *llmChatSettings
+	if _, ok := absent.TriggerWords(-10); ok {
+		t.Fatal("nil settings must not report custom trigger words")
+	}
+	if _, ok := s.TriggerWords(-10); ok {
+		t.Fatal("fresh chat must not have custom trigger words")
+	}
+	if err := s.SetDisabled(-10, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetRPEnabled(-20, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetChannelRepliesEnabled(-30, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetTriggerWords(-10, []string{"няша", "котик"}); err != nil {
+		t.Fatal(err)
+	}
+	words, ok := s.TriggerWords(-10)
+	if !ok || len(words) != 2 || words[0] != "няша" || words[1] != "котик" {
+		t.Fatalf("unexpected live trigger words: %v (ok=%t)", words, ok)
+	}
+	// Mutating returned slice must not affect internal state.
+	words[0] = "changed"
+	if check, _ := s.TriggerWords(-10); check[0] != "няша" {
+		t.Fatalf("returned slice aliased internal state: %v", check)
+	}
+	if _, ok := s.TriggerWords(-20); ok {
+		t.Fatal("setting trigger words on one chat affected another chat")
+	}
+
+	reloaded, err := loadLLMChatSettings(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := reloaded.TriggerWords(-10)
+	if !ok || len(got) != 2 || got[0] != "няша" || got[1] != "котик" {
+		t.Fatalf("trigger words did not survive reload: %v (ok=%t)", got, ok)
+	}
+	if !reloaded.Disabled(-10) || !reloaded.RPEnabled(-20) || reloaded.ChannelRepliesEnabled(-30) {
+		t.Fatal("setting trigger words clobbered other chat settings")
+	}
+
+	// Empty custom list is valid and distinct from unset (reset).
+	if err := reloaded.SetTriggerWords(-10, nil); err != nil {
+		t.Fatal(err)
+	}
+	reloadedEmpty, err := loadLLMChatSettings(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := reloadedEmpty.TriggerWords(-10); !ok || len(got) != 0 {
+		t.Fatalf("empty custom trigger list did not survive reload: %v (ok=%t)", got, ok)
+	}
+
+	if err := reloadedEmpty.ResetTriggerWords(-10); err != nil {
+		t.Fatal(err)
+	}
+	reloadedReset, err := loadLLMChatSettings(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := reloadedReset.TriggerWords(-10); ok {
+		t.Fatal("reset trigger words still present after reload")
+	}
+	if !reloadedReset.Disabled(-10) || !reloadedReset.RPEnabled(-20) || reloadedReset.ChannelRepliesEnabled(-30) {
+		t.Fatal("resetting trigger words clobbered other chat settings")
+	}
+}

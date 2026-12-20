@@ -21,13 +21,15 @@ type llmChatSettings struct {
 	disabledChats               map[int64]struct{}
 	rpChats                     map[int64]struct{}
 	channelRepliesDisabledChats map[int64]struct{}
+	triggerWords                map[int64][]string
 }
 
 type storedLLMChatSettings struct {
-	DisabledChats               []int64 `json:"disabled_chats"`
-	RPChats                     []int64 `json:"rp_chats,omitempty"`
-	ChannelRepliesChats         []int64 `json:"channel_replies_chats,omitempty"`
-	ChannelRepliesDisabledChats []int64 `json:"channel_replies_disabled_chats,omitempty"`
+	DisabledChats               []int64            `json:"disabled_chats"`
+	RPChats                     []int64            `json:"rp_chats,omitempty"`
+	ChannelRepliesChats         []int64            `json:"channel_replies_chats,omitempty"`
+	ChannelRepliesDisabledChats []int64            `json:"channel_replies_disabled_chats,omitempty"`
+	TriggerWords                map[int64][]string `json:"trigger_words,omitempty"`
 }
 
 func loadLLMChatSettings(path string) (*llmChatSettings, error) {
@@ -36,6 +38,7 @@ func loadLLMChatSettings(path string) (*llmChatSettings, error) {
 		disabledChats:               make(map[int64]struct{}),
 		rpChats:                     make(map[int64]struct{}),
 		channelRepliesDisabledChats: make(map[int64]struct{}),
+		triggerWords:                make(map[int64][]string),
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -67,6 +70,11 @@ func loadLLMChatSettings(path string) (*llmChatSettings, error) {
 	}
 	for _, chatID := range stored.ChannelRepliesDisabledChats {
 		settings.channelRepliesDisabledChats[chatID] = struct{}{}
+	}
+	for chatID, words := range stored.TriggerWords {
+		copied := make([]string, len(words))
+		copy(copied, words)
+		settings.triggerWords[chatID] = copied
 	}
 	return settings, nil
 }
@@ -101,6 +109,56 @@ func (s *llmChatSettings) ChannelRepliesEnabled(chatID int64) bool {
 	return !disabled
 }
 
+func (s *llmChatSettings) TriggerWords(chatID int64) ([]string, bool) {
+	if s == nil {
+		return nil, false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	words, ok := s.triggerWords[chatID]
+	if !ok {
+		return nil, false
+	}
+	copied := make([]string, len(words))
+	copy(copied, words)
+	return copied, true
+}
+
+func (s *llmChatSettings) SetTriggerWords(chatID int64, words []string) error {
+	if s == nil {
+		return errors.New("LLM chat settings unavailable")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := copyTriggerWordsMap(s.triggerWords)
+	copied := make([]string, len(words))
+	copy(copied, words)
+	next[chatID] = copied
+	if err := persistLLMChatSettings(s.path, s.disabledChats, s.rpChats, s.channelRepliesDisabledChats, next); err != nil {
+		return err
+	}
+	s.triggerWords = next
+	return nil
+}
+
+func (s *llmChatSettings) ResetTriggerWords(chatID int64) error {
+	if s == nil {
+		return errors.New("LLM chat settings unavailable")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.triggerWords[chatID]; !exists {
+		return nil
+	}
+	next := copyTriggerWordsMap(s.triggerWords)
+	delete(next, chatID)
+	if err := persistLLMChatSettings(s.path, s.disabledChats, s.rpChats, s.channelRepliesDisabledChats, next); err != nil {
+		return err
+	}
+	s.triggerWords = next
+	return nil
+}
+
 func (s *llmChatSettings) SetDisabled(chatID int64, disabled bool) error {
 	if s == nil {
 		return errors.New("LLM chat settings unavailable")
@@ -120,7 +178,7 @@ func (s *llmChatSettings) SetDisabled(chatID int64, disabled bool) error {
 	} else {
 		delete(next, chatID)
 	}
-	if err := persistLLMChatSettings(s.path, next, s.rpChats, s.channelRepliesDisabledChats); err != nil {
+	if err := persistLLMChatSettings(s.path, next, s.rpChats, s.channelRepliesDisabledChats, s.triggerWords); err != nil {
 		return err
 	}
 	s.disabledChats = next
@@ -143,7 +201,7 @@ func (s *llmChatSettings) SetRPEnabled(chatID int64, enabled bool) error {
 	} else {
 		delete(next, chatID)
 	}
-	if err := persistLLMChatSettings(s.path, s.disabledChats, next, s.channelRepliesDisabledChats); err != nil {
+	if err := persistLLMChatSettings(s.path, s.disabledChats, next, s.channelRepliesDisabledChats, s.triggerWords); err != nil {
 		return err
 	}
 	s.rpChats = next
@@ -167,11 +225,21 @@ func (s *llmChatSettings) SetChannelRepliesEnabled(chatID int64, enabled bool) e
 	} else {
 		delete(next, chatID)
 	}
-	if err := persistLLMChatSettings(s.path, s.disabledChats, s.rpChats, next); err != nil {
+	if err := persistLLMChatSettings(s.path, s.disabledChats, s.rpChats, next, s.triggerWords); err != nil {
 		return err
 	}
 	s.channelRepliesDisabledChats = next
 	return nil
+}
+
+func copyTriggerWordsMap(src map[int64][]string) map[int64][]string {
+	next := make(map[int64][]string, len(src)+1)
+	for chatID, words := range src {
+		copied := make([]string, len(words))
+		copy(copied, words)
+		next[chatID] = copied
+	}
+	return next
 }
 
 func copyChatSet(src map[int64]struct{}) map[int64]struct{} {
@@ -191,11 +259,16 @@ func sortedChatIDs(set map[int64]struct{}) []int64 {
 	return chatIDs
 }
 
-func persistLLMChatSettings(path string, disabledChats, rpChats, channelRepliesDisabledChats map[int64]struct{}) error {
+func persistLLMChatSettings(path string, disabledChats, rpChats, channelRepliesDisabledChats map[int64]struct{}, triggerWords map[int64][]string) error {
+	var storedTriggers map[int64][]string
+	if len(triggerWords) > 0 {
+		storedTriggers = triggerWords
+	}
 	data, err := json.MarshalIndent(storedLLMChatSettings{
 		DisabledChats:               sortedChatIDs(disabledChats),
 		RPChats:                     sortedChatIDs(rpChats),
 		ChannelRepliesDisabledChats: sortedChatIDs(channelRepliesDisabledChats),
+		TriggerWords:                storedTriggers,
 	}, "", "  ")
 	if err != nil {
 		return err

@@ -438,7 +438,7 @@ func (b *Bot) handleLLMRequest(ctx context.Context, message *telegram.Message, a
 	} else if message.From != nil {
 		userName = message.From.FirstName
 	}
-	tools := []llm.Tool{b.downloadMediaTool(message), b.youtubeSearchTool(), b.translationTool(message), b.createFileTool(message), b.gifTool(message, attachments, err), b.videoTool(message, attachments, err), b.reactionTool(message)}
+	tools := []llm.Tool{b.downloadMediaTool(message), b.youtubeSearchTool(), b.triggerWordsTool(message), b.translationTool(message), b.createFileTool(message), b.gifTool(message, attachments, err), b.videoTool(message, attachments, err), b.reactionTool(message)}
 	tools = append(tools, b.llm.MediaSearchTools()...)
 	tools = append(tools, b.memoryTools(message)...)
 	tools = append(tools, b.chatlogTools(message)...)
@@ -521,7 +521,7 @@ func (b *Bot) handleLLMRequest(ctx context.Context, message *telegram.Message, a
 
 func (b *Bot) shouldHandleGroupLLM(message *telegram.Message) bool {
 	reply := message.ReplyToMessage
-	triggered := containsTriggerWord(message.ContentText(), b.cfg.LLMTriggerWords)
+	triggered := containsTriggerWord(message.ContentText(), b.triggerWords(message.Chat.ID))
 	// Voice replies can contain a spoken request, including replies to media.
 	// Sticker replies follow the same trigger rules as text replies.
 	if message.Voice != nil && reply != nil && reply.From != nil && reply.From.ID == b.identity.ID {
