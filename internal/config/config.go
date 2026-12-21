@@ -48,6 +48,7 @@ type Config struct {
 	LLMMaxTokens         int
 	LLMTemperature       float64
 	LLMThinkingEffort    string
+	LLMMaxThinkingTokens int
 	LLMMaxHistory        int
 	LLMHistoryFile       string
 	LLMRollingSummary    bool
@@ -174,6 +175,13 @@ func Load() (Config, error) {
 			return Config{}, err
 		}
 		cfg.LLMThinkingEffort = normalized
+	}
+	if rawMaxThinking := firstEnv("LLM_MAX_THINKING_TOKENS", "LLM_THINKING_MAX_TOKENS", "LLM_REASONING_MAX_TOKENS"); rawMaxThinking != "" {
+		tokens, err := parseMaxThinkingTokens(rawMaxThinking)
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.LLMMaxThinkingTokens = tokens
 	}
 	for _, id := range cfg.BotOwnerIDs {
 		if _, err := access.ParseUserID(id); err != nil {
@@ -319,6 +327,14 @@ func parseThinkingEffort(raw string) (string, error) {
 	default:
 		return "", fmt.Errorf("LLM_THINKING_EFFORT: invalid value %q (allowed: none, minimal, low, medium, high, xhigh)", raw)
 	}
+}
+
+func parseMaxThinkingTokens(raw string) (int, error) {
+	value, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || value < 0 || value > 131072 {
+		return 0, fmt.Errorf("LLM_MAX_THINKING_TOKENS: invalid value %q (must be an integer between 0 and 131072)", raw)
+	}
+	return value, nil
 }
 
 func envEmbeddingModel(baseURL string) string {

@@ -725,4 +725,38 @@ func TestThinkingEffortPayloadAndFallback(t *testing.T) {
 			t.Fatalf("CompleteJSON should not inherit xhigh reasoning_effort: %#v", gotPayload)
 		}
 	})
+
+	t.Run("max_thinking_tokens sends reasoning.max_tokens and falls back to effort on HTTP 400", func(t *testing.T) {
+		requests := 0
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests++
+			var payload map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+				t.Fatal(err)
+			}
+			reasoning, _ := payload["reasoning"].(map[string]any)
+			if requests == 1 {
+				if reasoning["max_tokens"] != float64(2048) {
+					t.Errorf("first request expected reasoning.max_tokens=2048, got: %#v", payload["reasoning"])
+				}
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = fmt.Fprint(w, `{"error":{"message":"reasoning.max_tokens not supported for this model"}}`)
+				return
+			}
+			if reasoning["effort"] != "low" || reasoning["max_tokens"] != nil {
+				t.Errorf("fallback expected reasoning.effort=low without max_tokens, got: %#v", payload["reasoning"])
+			}
+			_, _ = fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"Ответ"}}]}`)
+		}))
+		defer server.Close()
+
+		client := New(config.Config{
+			LLMEnabled: true, LLMBaseURL: server.URL + "/openrouter.ai/api/v1", LLMAPIKey: "test", LLMModel: "test",
+			LLMTimeout: time.Second, LLMMaxTokens: 512, LLMMaxThinkingTokens: 2048, LLMThinkingEffort: "low",
+		})
+		answer, err := client.Ask(context.Background(), Request{ChatID: 1, Text: "Привет"})
+		if err != nil || answer != "Ответ" || requests != 2 {
+			t.Fatalf("answer=%q err=%v requests=%d", answer, err, requests)
+		}
+	})
 }

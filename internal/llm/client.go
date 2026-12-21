@@ -581,6 +581,11 @@ func (c *Client) completeWithEndpoint(ctx context.Context, ep targetEndpoint, me
 			return completionResponse{}, err
 		}
 		response, err := c.completeAttemptWithEndpoint(ctx, ep, messages, tools, allowTools, maxTokens)
+		if err != nil && len(ep.reasoningCfg) == 0 && ep.reasoningMaxTokens > 0 && isReasoningUnsupportedError(err) {
+			log.Printf("[llm] endpoint rejected max thinking tokens %d, falling back: %v", ep.reasoningMaxTokens, err)
+			ep.reasoningMaxTokens = 0
+			response, err = c.completeAttemptWithEndpoint(ctx, ep, messages, tools, allowTools, maxTokens)
+		}
 		if err != nil && len(ep.reasoningCfg) == 0 && ep.reasoningEffort != "" && isReasoningUnsupportedError(err) {
 			log.Printf("[llm] endpoint rejected reasoning effort %q, retrying without it: %v", ep.reasoningEffort, err)
 			ep.reasoningEffort = ""
@@ -613,6 +618,7 @@ func (c *Client) CompleteJSON(ctx context.Context, systemPrompt, userPrompt stri
 	ep := c.defaultEndpoint()
 	ep.temperature = 0.2
 	ep.reasoningEffort = ""
+	ep.reasoningMaxTokens = 0
 	const reasoningBudget = 2048
 	var reasoningModes []map[string]any
 	if endpointUsesOpenRouter(ep) {
@@ -664,6 +670,8 @@ func (c *Client) completeAttemptWithEndpoint(ctx context.Context, ep targetEndpo
 	}
 	if len(ep.reasoningCfg) > 0 {
 		payload["reasoning"] = ep.reasoningCfg
+	} else if ep.reasoningMaxTokens > 0 {
+		payload["reasoning"] = map[string]any{"max_tokens": ep.reasoningMaxTokens}
 	} else if ep.reasoningEffort != "" {
 		if endpointUsesOpenRouter(ep) {
 			payload["reasoning"] = map[string]any{"effort": ep.reasoningEffort}

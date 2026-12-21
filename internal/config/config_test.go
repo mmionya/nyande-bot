@@ -314,3 +314,40 @@ func TestThinkingEffortConfiguration(t *testing.T) {
 		t.Fatalf("expected error for invalid thinking effort, got: %v", err)
 	}
 }
+
+func TestMaxThinkingTokensConfiguration(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("BOT_TOKEN", "test")
+	t.Setenv("LLM_ENABLED", "false")
+	t.Setenv("LLM_THINKING_EFFORT", "")
+	t.Setenv("LLM_MAX_THINKING_TOKENS", "")
+	t.Setenv("LLM_THINKING_MAX_TOKENS", "")
+	t.Setenv("LLM_REASONING_MAX_TOKENS", "")
+
+	cfg, err := Load()
+	if err != nil || cfg.LLMMaxThinkingTokens != 0 {
+		t.Fatalf("empty default failed: %d %v", cfg.LLMMaxThinkingTokens, err)
+	}
+
+	t.Setenv("LLM_MAX_THINKING_TOKENS", "2048")
+	cfg, err = Load()
+	if err != nil || cfg.LLMMaxThinkingTokens != 2048 {
+		t.Fatalf("LLM_MAX_THINKING_TOKENS failed: %d %v", cfg.LLMMaxThinkingTokens, err)
+	}
+
+	t.Setenv("LLM_MAX_THINKING_TOKENS", "")
+	t.Setenv("LLM_REASONING_MAX_TOKENS", "1024")
+	cfg, err = Load()
+	if err != nil || cfg.LLMMaxThinkingTokens != 1024 {
+		t.Fatalf("LLM_REASONING_MAX_TOKENS alias failed: %d %v", cfg.LLMMaxThinkingTokens, err)
+	}
+
+	for _, invalid := range []string{"-1", "abc", "200000"} {
+		t.Run(invalid, func(t *testing.T) {
+			t.Setenv("LLM_MAX_THINKING_TOKENS", invalid)
+			if _, err := Load(); err == nil || !strings.Contains(err.Error(), "LLM_MAX_THINKING_TOKENS") {
+				t.Fatalf("expected error for %q, got: %v", invalid, err)
+			}
+		})
+	}
+}
