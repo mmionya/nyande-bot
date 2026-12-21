@@ -423,8 +423,12 @@ func (c *Client) Ask(ctx context.Context, request Request) (string, error) {
 			return answer, nil
 		}
 		calls, callArgErrs := normalizeToolCalls(calls, step)
+		unsentText := formatAnswer(choice.Message.Content) != ""
+		// Intermediate assistant content alongside tool_calls is never shown to the
+		// user; omit it from the next turn so the model does not assume it was
+		// already delivered and truncate its final reply.
 		messages = append(messages, chatMessage{
-			Role: "assistant", Content: stripReasoning(choice.Message.Content), ToolCalls: calls,
+			Role: "assistant", ToolCalls: calls,
 		})
 		for idx, call := range calls {
 			if err := ctx.Err(); err != nil {
@@ -490,6 +494,9 @@ func (c *Client) Ask(ctx context.Context, request Request) (string, error) {
 			if request.Agent != nil {
 				result = boundedToolResult(result)
 				run.results[cacheKey] = result
+			}
+			if unsentText && idx == len(calls)-1 {
+				result += "\n\n(Note: any text you wrote alongside this tool call was not shown to the user. Include your complete answer in your final reply.)"
 			}
 			log.Printf(resources.Get("llm.log.tool_returned"), request.ChatID, step+1, call.Function.Name, toolFailed, time.Since(toolStarted).Milliseconds())
 			messages = append(messages, chatMessage{

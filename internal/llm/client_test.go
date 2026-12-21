@@ -760,3 +760,57 @@ func TestThinkingEffortPayloadAndFallback(t *testing.T) {
 		}
 	})
 }
+
+func TestIntermediateToolCallTextIsNotFedBackAsDelivered(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		var payload struct {
+			Messages []struct {
+				Role      string     `json:"role"`
+				Content   string     `json:"content"`
+				ToolCalls []toolCall `json:"tool_calls"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatal(err)
+		}
+		if requests == 1 {
+			_, _ = fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"Вот полная инструкция...","tool_calls":[{"id":"call-1","type":"function","function":{"name":"send_sticker","arguments":"{}"}}]}}]}`)
+			return
+		}
+		sawAssistantToolMsg := false
+		sawUnsentNote := false
+		for _, msg := range payload.Messages {
+			if msg.Role == "assistant" && len(msg.ToolCalls) == 1 {
+				sawAssistantToolMsg = true
+				if msg.Content != "" {
+					t.Errorf("intermediate assistant tool_call message leaked unsent content: %q", msg.Content)
+				}
+			}
+			if msg.Role == "tool" && strings.Contains(msg.Content, "not shown to the user") {
+				sawUnsentNote = true
+			}
+		}
+		if !sawAssistantToolMsg || !sawUnsentNote {
+			t.Errorf("expected omitted assistant content (%t) and unsent-text note (%t)", sawAssistantToolMsg, sawUnsentNote)
+		}
+		_, _ = fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"Полный финальный ответ"}}]}`)
+	}))
+	defer server.Close()
+
+	client := New(config.Config{
+		LLMEnabled: true, LLMBaseURL: server.URL, LLMAPIKey: "test", LLMModel: "test",
+		LLMTimeout: time.Second, LLMMaxTokens: 512,
+	})
+	answer, err := client.Ask(context.Background(), Request{
+		ChatID: 1, Text: "Помоги",
+		Tools: []Tool{{
+			Name:    "send_sticker",
+			Execute: func(context.Context, map[string]string) (string, error) { return "Sticker queued.", nil },
+		}},
+	})
+	if err != nil || answer != "Полный финальный ответ" || requests != 2 {
+		t.Fatalf("answer=%q err=%v requests=%d", answer, err, requests)
+	}
+}
