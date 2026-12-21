@@ -268,3 +268,49 @@ func TestStickerPacksConfiguration(t *testing.T) {
 		t.Fatalf("custom sticker packs file not loaded: %q %v", cfg.StickerPacksFile, err)
 	}
 }
+
+func TestThinkingEffortConfiguration(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("BOT_TOKEN", "test")
+	t.Setenv("LLM_ENABLED", "false")
+	t.Setenv("LLM_THINKING_EFFORT", "")
+	t.Setenv("LLM_REASONING_EFFORT", "")
+
+	cfg, err := Load()
+	if err != nil || cfg.LLMThinkingEffort != "" {
+		t.Fatalf("empty default failed: %q %v", cfg.LLMThinkingEffort, err)
+	}
+
+	for input, want := range map[string]string{
+		"none":     "none",
+		"OFF":      "none",
+		"disabled": "none",
+		"minimal":  "minimal",
+		"Low":      "low",
+		"medium":   "medium",
+		"HIGH":     "high",
+		"xhigh":    "xhigh",
+	} {
+		t.Run(input, func(t *testing.T) {
+			t.Setenv("LLM_THINKING_EFFORT", input)
+			cfg, err := Load()
+			if err != nil || cfg.LLMThinkingEffort != want {
+				t.Fatalf("input %q -> got %q, err=%v; want %q", input, cfg.LLMThinkingEffort, err, want)
+			}
+		})
+	}
+
+	// Alias LLM_REASONING_EFFORT works when LLM_THINKING_EFFORT is unset.
+	t.Setenv("LLM_THINKING_EFFORT", "")
+	t.Setenv("LLM_REASONING_EFFORT", "medium")
+	cfg, err = Load()
+	if err != nil || cfg.LLMThinkingEffort != "medium" {
+		t.Fatalf("LLM_REASONING_EFFORT alias failed: %q %v", cfg.LLMThinkingEffort, err)
+	}
+
+	// Invalid value fails fast.
+	t.Setenv("LLM_THINKING_EFFORT", "turbo")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "LLM_THINKING_EFFORT") {
+		t.Fatalf("expected error for invalid thinking effort, got: %v", err)
+	}
+}

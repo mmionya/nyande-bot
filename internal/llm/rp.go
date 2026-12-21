@@ -32,13 +32,14 @@ type EndpointOverride struct {
 }
 
 type targetEndpoint struct {
-	baseURL      string
-	apiKey       string
-	model        string
-	temperature  float64
-	timeout      time.Duration
-	override     bool
-	reasoningCfg map[string]any
+	baseURL         string
+	apiKey          string
+	model           string
+	temperature     float64
+	timeout         time.Duration
+	override        bool
+	reasoningCfg    map[string]any
+	reasoningEffort string
 }
 
 type modelsResponse struct {
@@ -49,11 +50,12 @@ type modelsResponse struct {
 
 func (c *Client) defaultEndpoint() targetEndpoint {
 	return targetEndpoint{
-		baseURL:     c.cfg.LLMBaseURL,
-		apiKey:      c.cfg.LLMAPIKey,
-		model:       c.cfg.LLMModel,
-		temperature: c.cfg.LLMTemperature,
-		timeout:     c.cfg.LLMTimeout,
+		baseURL:         c.cfg.LLMBaseURL,
+		apiKey:          c.cfg.LLMAPIKey,
+		model:           c.cfg.LLMModel,
+		temperature:     c.cfg.LLMTemperature,
+		timeout:         c.cfg.LLMTimeout,
+		reasoningEffort: c.cfg.LLMThinkingEffort,
 	}
 }
 

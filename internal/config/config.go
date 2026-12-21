@@ -47,6 +47,7 @@ type Config struct {
 	LLMTimeout           time.Duration
 	LLMMaxTokens         int
 	LLMTemperature       float64
+	LLMThinkingEffort    string
 	LLMMaxHistory        int
 	LLMHistoryFile       string
 	LLMRollingSummary    bool
@@ -122,6 +123,7 @@ func Load() (Config, error) {
 		LLMTimeout:          envDurationSeconds("LLM_REQUEST_TIMEOUT_SECONDS", 120*time.Second),
 		LLMMaxTokens:        envInt("LLM_MAX_TOKENS", 2048, 1, 65536),
 		LLMTemperature:      envFloat("LLM_TEMPERATURE", 0.6, 0, 2),
+		LLMThinkingEffort:   firstEnv("LLM_THINKING_EFFORT", "LLM_REASONING_EFFORT"),
 		LLMMaxHistory:       envInt("LLM_MAX_HISTORY_MESSAGES", 8, 0, 100),
 		LLMHistoryFile:      envString("LLM_HISTORY_FILE", ".nyande-llm-history.json"),
 		LLMRollingSummary:   envBool("LLM_ROLLING_SUMMARY_ENABLED", true),
@@ -165,6 +167,13 @@ func Load() (Config, error) {
 	}
 	if cfg.LLMEnabled && (cfg.LLMAPIKey == "" || cfg.LLMModel == "") {
 		return Config{}, errors.New(resources.Get("config.error.llm_enabled_requires_llm_api_key_and_llm_model"))
+	}
+	if cfg.LLMThinkingEffort != "" {
+		normalized, err := parseThinkingEffort(cfg.LLMThinkingEffort)
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.LLMThinkingEffort = normalized
 	}
 	for _, id := range cfg.BotOwnerIDs {
 		if _, err := access.ParseUserID(id); err != nil {
@@ -296,6 +305,20 @@ func envRawList(name string) []string {
 		values = append(values, value)
 	}
 	return values
+}
+
+func parseThinkingEffort(raw string) (string, error) {
+	value := strings.ToLower(strings.TrimSpace(raw))
+	switch value {
+	case "":
+		return "", nil
+	case "off", "disabled", "none":
+		return "none", nil
+	case "minimal", "low", "medium", "high", "xhigh":
+		return value, nil
+	default:
+		return "", fmt.Errorf("LLM_THINKING_EFFORT: invalid value %q (allowed: none, minimal, low, medium, high, xhigh)", raw)
+	}
 }
 
 func envEmbeddingModel(baseURL string) string {

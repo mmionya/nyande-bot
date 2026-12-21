@@ -558,6 +558,15 @@ func isToolUnsupportedError(err error) bool {
 		strings.Contains(msg, "llm http 422:")
 }
 
+func isReasoningUnsupportedError(err error) bool {
+	if err == nil || isTransientLLMError(err) {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return (strings.Contains(msg, "llm http 400:") || strings.Contains(msg, "llm http 422:")) &&
+		strings.Contains(msg, "reasoning")
+}
+
 func (c *Client) complete(ctx context.Context, messages []chatMessage, tools []map[string]any, allowTools bool) (completionResponse, error) {
 	return c.completeWithEndpoint(ctx, c.defaultEndpoint(), messages, tools, allowTools)
 }
@@ -572,6 +581,11 @@ func (c *Client) completeWithEndpoint(ctx context.Context, ep targetEndpoint, me
 			return completionResponse{}, err
 		}
 		response, err := c.completeAttemptWithEndpoint(ctx, ep, messages, tools, allowTools, maxTokens)
+		if err != nil && len(ep.reasoningCfg) == 0 && ep.reasoningEffort != "" && isReasoningUnsupportedError(err) {
+			log.Printf("[llm] endpoint rejected reasoning effort %q, retrying without it: %v", ep.reasoningEffort, err)
+			ep.reasoningEffort = ""
+			response, err = c.completeAttemptWithEndpoint(ctx, ep, messages, tools, allowTools, maxTokens)
+		}
 		if err != nil || len(response.Choices) == 0 || response.Choices[0].FinishReason != "length" {
 			return response, err
 		}
@@ -598,6 +612,7 @@ func (c *Client) CompleteJSON(ctx context.Context, systemPrompt, userPrompt stri
 	}
 	ep := c.defaultEndpoint()
 	ep.temperature = 0.2
+	ep.reasoningEffort = ""
 	const reasoningBudget = 2048
 	var reasoningModes []map[string]any
 	if endpointUsesOpenRouter(ep) {
@@ -649,6 +664,12 @@ func (c *Client) completeAttemptWithEndpoint(ctx context.Context, ep targetEndpo
 	}
 	if len(ep.reasoningCfg) > 0 {
 		payload["reasoning"] = ep.reasoningCfg
+	} else if ep.reasoningEffort != "" {
+		if endpointUsesOpenRouter(ep) {
+			payload["reasoning"] = map[string]any{"effort": ep.reasoningEffort}
+		} else {
+			payload["reasoning_effort"] = ep.reasoningEffort
+		}
 	}
 	if allowTools && len(tools) > 0 {
 		payload["tools"] = tools

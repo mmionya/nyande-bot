@@ -621,3 +621,108 @@ func TestHTTP400ToolRejectionFallsBackWithoutTextToolLoop(t *testing.T) {
 		t.Fatalf("answer=%q err=%v requests=%d", answer, err, requests)
 	}
 }
+
+func TestThinkingEffortPayloadAndFallback(t *testing.T) {
+	t.Run("non-openrouter sends reasoning_effort", func(t *testing.T) {
+		var gotPayload map[string]any
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if err := json.NewDecoder(r.Body).Decode(&gotPayload); err != nil {
+				t.Fatal(err)
+			}
+			_, _ = fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"Готово"}}]}`)
+		}))
+		defer server.Close()
+
+		client := New(config.Config{
+			LLMEnabled: true, LLMBaseURL: server.URL, LLMAPIKey: "test", LLMModel: "test",
+			LLMTimeout: time.Second, LLMMaxTokens: 512, LLMThinkingEffort: "medium",
+		})
+		if _, err := client.Ask(context.Background(), Request{ChatID: 1, Text: "Привет"}); err != nil {
+			t.Fatal(err)
+		}
+		if gotPayload["reasoning_effort"] != "medium" {
+			t.Fatalf("expected reasoning_effort=medium, got: %#v", gotPayload)
+		}
+		if _, hasReasoning := gotPayload["reasoning"]; hasReasoning {
+			t.Fatalf("unexpected openrouter reasoning field on non-openrouter endpoint: %#v", gotPayload["reasoning"])
+		}
+	})
+
+	t.Run("openrouter sends reasoning.effort", func(t *testing.T) {
+		var gotPayload map[string]any
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if err := json.NewDecoder(r.Body).Decode(&gotPayload); err != nil {
+				t.Fatal(err)
+			}
+			_, _ = fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"Готово"}}]}`)
+		}))
+		defer server.Close()
+
+		client := New(config.Config{
+			LLMEnabled: true, LLMBaseURL: server.URL + "/openrouter.ai/api/v1", LLMAPIKey: "test", LLMModel: "test",
+			LLMTimeout: time.Second, LLMMaxTokens: 512, LLMThinkingEffort: "high",
+		})
+		if _, err := client.Ask(context.Background(), Request{ChatID: 1, Text: "Привет"}); err != nil {
+			t.Fatal(err)
+		}
+		reasoning, ok := gotPayload["reasoning"].(map[string]any)
+		if !ok || reasoning["effort"] != "high" {
+			t.Fatalf("expected reasoning.effort=high, got: %#v", gotPayload["reasoning"])
+		}
+	})
+
+	t.Run("retries without reasoning_effort when rejected with HTTP 400", func(t *testing.T) {
+		requests := 0
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests++
+			var payload map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+				t.Fatal(err)
+			}
+			if requests == 1 {
+				if payload["reasoning_effort"] != "high" {
+					t.Errorf("first request missing reasoning_effort: %#v", payload)
+				}
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = fmt.Fprint(w, `{"error":{"message":"Unsupported parameter: reasoning_effort"}}`)
+				return
+			}
+			if _, exists := payload["reasoning_effort"]; exists {
+				t.Errorf("retry should omit reasoning_effort: %#v", payload)
+			}
+			_, _ = fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"Ответ"}}]}`)
+		}))
+		defer server.Close()
+
+		client := New(config.Config{
+			LLMEnabled: true, LLMBaseURL: server.URL, LLMAPIKey: "test", LLMModel: "test",
+			LLMTimeout: time.Second, LLMMaxTokens: 512, LLMThinkingEffort: "high",
+		})
+		answer, err := client.Ask(context.Background(), Request{ChatID: 1, Text: "Привет"})
+		if err != nil || answer != "Ответ" || requests != 2 {
+			t.Fatalf("answer=%q err=%v requests=%d", answer, err, requests)
+		}
+	})
+
+	t.Run("CompleteJSON does not inherit high thinking effort", func(t *testing.T) {
+		var gotPayload map[string]any
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if err := json.NewDecoder(r.Body).Decode(&gotPayload); err != nil {
+				t.Fatal(err)
+			}
+			_, _ = fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"{}"}}]}`)
+		}))
+		defer server.Close()
+
+		client := New(config.Config{
+			LLMEnabled: true, LLMBaseURL: server.URL, LLMAPIKey: "test", LLMModel: "test",
+			LLMTimeout: time.Second, LLMMaxTokens: 512, LLMThinkingEffort: "xhigh",
+		})
+		if _, err := client.CompleteJSON(context.Background(), "sys", "usr", 512); err != nil {
+			t.Fatal(err)
+		}
+		if _, exists := gotPayload["reasoning_effort"]; exists {
+			t.Fatalf("CompleteJSON should not inherit xhigh reasoning_effort: %#v", gotPayload)
+		}
+	})
+}
