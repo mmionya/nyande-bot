@@ -252,6 +252,12 @@ func (c *Client) GetChatMember(ctx context.Context, chatID, userID int64) (ChatM
 	return result, err
 }
 
+func (c *Client) GetChatAdministrators(ctx context.Context, chatID int64) ([]ChatMember, error) {
+	var result []ChatMember
+	err := c.call(ctx, "getChatAdministrators", map[string]any{"chat_id": chatID}, &result)
+	return result, err
+}
+
 func (c *Client) SetCommands(ctx context.Context, commands []map[string]string) error {
 	return c.call(ctx, "setMyCommands", map[string]any{"commands": commands}, nil)
 }

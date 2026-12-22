@@ -452,3 +452,56 @@ func (s *Store) LatestMessageID(ctx context.Context, chatID int64) (int, error) 
 	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(message_id), 0) FROM messages WHERE chat_id = ?`, chatID).Scan(&id)
 	return id, err
 }
+
+type Participant struct {
+	UserID      int64
+	Username    string
+	DisplayName string
+}
+
+// Participants returns unique users who have spoken in chatID, ordered by most
+// recent activity, using each user's newest recorded username and display name.
+func (s *Store) Participants(ctx context.Context, chatID int64, limit int) ([]Participant, error) {
+	if s == nil {
+		return nil, nil
+	}
+	if limit < 1 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	const maxScan = 5000
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT `+messageColumns+` FROM messages WHERE chat_id = ? ORDER BY date DESC, message_id DESC LIMIT ?`,
+		chatID, maxScan)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	seen := make(map[int64]struct{}, limit)
+	participants := make([]Participant, 0, limit)
+	for rows.Next() {
+		msg, err := s.scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		if msg.UserID <= 0 {
+			continue
+		}
+		if _, exists := seen[msg.UserID]; exists {
+			continue
+		}
+		seen[msg.UserID] = struct{}{}
+		participants = append(participants, Participant{
+			UserID:      msg.UserID,
+			Username:    strings.TrimSpace(msg.Username),
+			DisplayName: strings.TrimSpace(msg.DisplayName),
+		})
+		if len(participants) >= limit {
+			break
+		}
+	}
+	return participants, rows.Err()
+}

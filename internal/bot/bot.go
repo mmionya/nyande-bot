@@ -81,6 +81,8 @@ type Bot struct {
 	wordleGames     map[wordleKey]*wordleGame
 	sleepMu         sync.Mutex
 	sleepActive     map[int64]bool
+	mentionAllMu    sync.Mutex
+	mentionAllLast  map[int64]time.Time
 }
 
 func New(cfg config.Config) (*Bot, error) {
@@ -251,6 +253,7 @@ func (b *Bot) Run(ctx context.Context) error {
 	})
 	commands := []map[string]string{
 		{"command": "help", "description": resources.Get("telegram.command.help")},
+		{"command": "all", "description": resources.Get("telegram.command.all")},
 		{"command": "agent", "description": resources.Get("telegram.command.agent")},
 		{"command": "agentstatus", "description": resources.Get("telegram.command.agentstatus")},
 		{"command": "agentstop", "description": resources.Get("telegram.command.agentstop")},
@@ -596,6 +599,8 @@ func (b *Bot) handleMessage(ctx context.Context, message *telegram.Message) (err
 			return b.mediainfoCommand(ctx, message)
 		case "stickers":
 			return b.stickersCommand(ctx, message, arguments)
+		case "all", "everyone":
+			return b.mentionAllCommand(ctx, message, arguments)
 		default:
 			log.Printf(resources.Get("telegram.log.command_unknown"), message.Chat.ID, message.MessageID, command)
 			return nil

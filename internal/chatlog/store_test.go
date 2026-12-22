@@ -258,3 +258,40 @@ func TestChatLogSinceAndLatestMessageID(t *testing.T) {
 		})
 	}
 }
+
+func TestParticipantsDeduplicatesAndUsesLatestProfile(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(filepath.Join(privateStorageDir(t), "participants.db"), 100, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	base := time.Unix(1700000000, 0).UTC()
+	msgs := []Message{
+		{ChatID: -100, MessageID: 1, UserID: 10, Username: "old_alice", DisplayName: "Alice Old", Text: "hi", Date: base},
+		{ChatID: -100, MessageID: 2, UserID: 20, Username: "", DisplayName: "Боб", Text: "yo", Date: base.Add(time.Minute)},
+		{ChatID: -100, MessageID: 3, UserID: 10, Username: "new_alice", DisplayName: "Alice New", Text: "again", Date: base.Add(2 * time.Minute)},
+		{ChatID: -100, MessageID: 4, UserID: 0, Username: "", DisplayName: "Channel", Text: "post", Date: base.Add(3 * time.Minute)},
+		{ChatID: -200, MessageID: 1, UserID: 30, Username: "other", DisplayName: "Other", Text: "other chat", Date: base.Add(4 * time.Minute)},
+	}
+	for _, msg := range msgs {
+		if err := store.Save(ctx, msg); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got, err := store.Participants(ctx, -100, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("expected 2 unique human participants, got %+v", got)
+	}
+	if got[0].UserID != 10 || got[0].Username != "new_alice" || got[0].DisplayName != "Alice New" {
+		t.Fatalf("expected newest profile for user 10, got %+v", got[0])
+	}
+	if got[1].UserID != 20 || got[1].Username != "" || got[1].DisplayName != "Боб" {
+		t.Fatalf("unexpected second participant: %+v", got[1])
+	}
+}

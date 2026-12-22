@@ -438,7 +438,7 @@ func (b *Bot) handleLLMRequest(ctx context.Context, message *telegram.Message, a
 	} else if message.From != nil {
 		userName = message.From.FirstName
 	}
-	tools := []llm.Tool{b.downloadMediaTool(message), b.youtubeSearchTool(), b.triggerWordsTool(message), b.translationTool(message), b.createFileTool(message), b.gifTool(message, attachments, err), b.videoTool(message, attachments, err), b.reactionTool(message)}
+	tools := []llm.Tool{b.downloadMediaTool(message), b.youtubeSearchTool(), b.triggerWordsTool(message), b.mentionAllTool(message), b.translationTool(message), b.createFileTool(message), b.gifTool(message, attachments, err), b.videoTool(message, attachments, err), b.reactionTool(message)}
 	tools = append(tools, b.llm.MediaSearchTools()...)
 	tools = append(tools, b.memoryTools(message)...)
 	tools = append(tools, b.chatlogTools(message)...)
