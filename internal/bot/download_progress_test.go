@@ -12,16 +12,24 @@ import (
 )
 
 func TestFormatDownloadProgressBar(t *testing.T) {
-	got := formatDownloadProgressBar(downloader.DownloadProgress{
-		Phase: "downloading", Percent: 40, Downloaded: 4 * 1024 * 1024, Total: 10 * 1024 * 1024,
+	start := formatDownloadProgressBar(downloader.DownloadProgress{Phase: "downloading", Percent: 0})
+	if start != `\o=o"""""""""""" 0%` {
+		t.Fatalf("unexpected 0%% progress bar: %q", start)
+	}
+	odd := formatDownloadProgressBar(downloader.DownloadProgress{
+		Phase: "downloading", Percent: 42, Downloaded: 4 * 1024 * 1024, Total: 10 * 1024 * 1024,
 	})
-	if !strings.HasPrefix(got, "[████░░░░░░] 40% (") || !strings.Contains(got, "/") {
-		t.Fatalf("unexpected progress bar: %q", got)
+	if !strings.HasPrefix(odd, `....'\o=o""""""" 42% (`) || !strings.Contains(odd, "/") {
+		t.Fatalf("unexpected 42%% progress bar: %q", odd)
+	}
+	even := formatDownloadProgressBar(downloader.DownloadProgress{Phase: "downloading", Percent: 50})
+	if even != `......\o=o"""""" 50%` {
+		t.Fatalf("unexpected 50%% progress bar: %q", even)
 	}
 	proc := formatDownloadProgressStatus("Скачиваю… :3", "Обрабатываю… :3", downloader.DownloadProgress{
 		Phase: "processing", Percent: 100,
 	})
-	if proc != "Обрабатываю… :3\n[██████████] 100%" {
+	if proc != "Обрабатываю… :3\n................ 100%" {
 		t.Fatalf("unexpected processing status: %q", proc)
 	}
 }

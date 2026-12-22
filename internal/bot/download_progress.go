@@ -20,9 +20,23 @@ func formatDownloadProgressBar(p downloader.DownloadProgress) string {
 	if pct > 100 {
 		pct = 100
 	}
-	const width = 10
-	filled := (pct * width) / 100
-	bar := "[" + strings.Repeat("█", filled) + strings.Repeat("░", width-filled) + "]"
+	const (
+		width = 16
+		mower = `\o=o`
+	)
+	var bar string
+	if pct >= 100 {
+		bar = strings.Repeat(".", width)
+	} else {
+		maxPos := width - len(mower)
+		pos := (pct * maxPos) / 100
+		mowed := strings.Repeat(".", pos)
+		if pos > 0 && pos%2 == 1 {
+			mowed = strings.Repeat(".", pos-1) + "'"
+		}
+		grass := strings.Repeat(`"`, maxPos-pos)
+		bar = mowed + mower + grass
+	}
 	if p.Phase != "processing" && p.Total > 0 {
 		return fmt.Sprintf("%s %d%% (%s / %s)", bar, pct, formatFileSize(p.Downloaded), formatFileSize(p.Total))
 	}
