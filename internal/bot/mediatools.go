@@ -251,91 +251,25 @@ func humanConversionError(err error) error {
 }
 
 func (b *Bot) roundCommand(ctx context.Context, message *telegram.Message) error {
-	attachments, err := b.collectLLMAttachments(ctx, message)
-	if err != nil {
-		logError(resources.Get("telegram.log_context.round_attachments"), err)
-	}
-	var target *cachedAttachment
-	for i := range attachments {
-		if attachments[i].Kind == "video" || attachments[i].Kind == "animation" || attachments[i].Kind == "video_note" {
-			target = &attachments[i]
-			break
-		}
-	}
-	if target == nil {
-		if err != nil && isFileTooBig(err) {
-			_, sendErr := b.telegram.SendMessage(ctx, message.Chat.ID,
-				resources.Get("telegram.media.video_too_large"),
-				message.MessageID, nil)
-			return sendErr
-		}
-		_, err := b.telegram.SendMessage(ctx, message.Chat.ID,
-			resources.Get("telegram.round.usage"),
-			message.MessageID, nil)
-		return err
-	}
-
-	roundData, err := convertVideoToRound(ctx, target.Data, target.Name, b.cfg.FFmpegPath)
-	if err != nil {
+	attachments, collectionErr := b.collectLLMAttachments(ctx, message)
+	if err := b.sendRound(ctx, message, attachments, collectionErr); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		_, sendErr := b.telegram.SendMessage(ctx, message.Chat.ID,
-			fmt.Sprintf(resources.Get("telegram.round.convert_failed"), humanConversionError(err)),
-			message.MessageID, nil)
+		_, sendErr := b.telegram.SendMessage(ctx, message.Chat.ID, err.Error(), message.MessageID, nil)
 		return sendErr
-	}
-
-	if _, err = b.telegram.SendVideoNote(ctx, message.Chat.ID, roundData, message.MessageID); err != nil {
-		_, sendErr := b.telegram.SendMessage(ctx, message.Chat.ID,
-			fmt.Sprintf(resources.Get("telegram.round.send_failed"), err),
-			message.MessageID, nil)
-		return errors.Join(err, sendErr)
 	}
 	return nil
 }
 
 func (b *Bot) voiceCommand(ctx context.Context, message *telegram.Message) error {
-	attachments, err := b.collectLLMAttachments(ctx, message)
-	if err != nil {
-		logError(resources.Get("telegram.log_context.voice_attachments"), err)
-	}
-	var target *cachedAttachment
-	for i := range attachments {
-		if attachments[i].Kind == "audio" || attachments[i].Kind == "voice" || attachments[i].Kind == "video" || attachments[i].Kind == "animation" || attachments[i].Kind == "video_note" {
-			target = &attachments[i]
-			break
-		}
-	}
-	if target == nil {
-		if err != nil && isFileTooBig(err) {
-			_, sendErr := b.telegram.SendMessage(ctx, message.Chat.ID,
-				resources.Get("telegram.media.attachment_too_large"),
-				message.MessageID, nil)
-			return sendErr
-		}
-		_, err := b.telegram.SendMessage(ctx, message.Chat.ID,
-			resources.Get("telegram.voice.usage"),
-			message.MessageID, nil)
-		return err
-	}
-
-	voiceData, err := convertAudioToVoice(ctx, target.Data, target.Name, b.cfg.FFmpegPath)
-	if err != nil {
+	attachments, collectionErr := b.collectLLMAttachments(ctx, message)
+	if err := b.sendVoice(ctx, message, attachments, collectionErr); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		_, sendErr := b.telegram.SendMessage(ctx, message.Chat.ID,
-			fmt.Sprintf(resources.Get("telegram.voice.convert_failed"), humanConversionError(err)),
-			message.MessageID, nil)
+		_, sendErr := b.telegram.SendMessage(ctx, message.Chat.ID, err.Error(), message.MessageID, nil)
 		return sendErr
-	}
-
-	if _, err = b.telegram.SendVoice(ctx, message.Chat.ID, voiceData, "", message.MessageID); err != nil {
-		_, sendErr := b.telegram.SendMessage(ctx, message.Chat.ID,
-			fmt.Sprintf(resources.Get("telegram.voice.send_failed"), err),
-			message.MessageID, nil)
-		return errors.Join(err, sendErr)
 	}
 	return nil
 }

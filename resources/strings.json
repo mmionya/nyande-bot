@@ -266,7 +266,8 @@
   "llm.log.video_transcription_failed": "Could not transcribe Telegram video: {error}",
   "llm.prompt.audio_only": "Пользователь прислал аудио. Ответь по расшифровке.",
   "llm.prompt.audio_transcript": "Расшифровка аудио {index}:\n{transcript}",
-  "llm.prompt.current_date_instruction": " Используй это как сегодняшнюю дату и не утверждай, что сейчас 2025 год.",
+  "llm.prompt.current_date_instruction": " Используй это как сегодняшнюю дату и не используй устаревший год.",
+  "llm.prompt.bot_capabilities": "Bot capabilities in this Telegram chat (mention commands when relevant; never deny features you actually have):\n- Auto-downloads links pasted directly in chat: TikTok, Instagram, X/Twitter, YouTube, YouTube Music (MP3), Spotify tracks (MP3 with Spotify cover art & tags), Reddit, Pinterest, Xiaohongshu, and direct media URLs.\n- Music commands: /search <query> (interactive buttons for YouTube, YouTube Music, SoundCloud, Bandcamp) and /play <query|url|number> (also supports Spotify track links).\n- Media converters (also available via tools when media is attached or replied to): /round (video note / кружочек), /voice (voice message), /audio (extract MP3), /gif (GIF animation), /video (GIF to MP4), /mediainfo (file specs).\n- Chat games: /ttt (tic-tac-toe), /checkers (шашки), /wordle (daily 5-letter word).\n- Quotes: /quote (reply to make a quote card; random, list, delete, /quote trigger <word>).\n- Other commands: /all [text] (mention everyone in group), /translate, /agent (multi-step task), /stickers (sticker packs), /remember, /remember_chat, /memory, /reset, /channels on|off, /rp on|off, /llm on|off, /memory_sleep, /stats, /help.",
   "llm.prompt.owner_instruction": "Обращайся к ней в женском роде (она/её), используй женские формы глаголов и прилагательных.",
   "llm.prompt.empty_search": "Не удалось выполнить интернет-поиск: модель передала пустой запрос. Сформулируй окончательный ответ обычным текстом.",
   "llm.prompt.force_final": "{original_prompt}\n\nСейчас дай окончательный ответ пользователю обычным текстом. Не вызывай инструменты, не выводи XML/JSON вызовов и не пиши теги <tool_call>, <arg_key> или <arg_value>. Если поиск не дал данных, честно скажи об этом.",
@@ -994,5 +995,17 @@
   "tool.mention_all.empty": "No known chat members to mention yet (only users who have spoken in this chat or are admins can be mentioned).",
   "tool.mention_all.already_attempted": "Mentioning everyone was already attempted in this request; not sending again.",
   "tool.mention_all.done": "Successfully mentioned %d chat members in %d message(s). Briefly acknowledge.",
-  "downloader.error.spotify_track_only": "со Spotify пока поддерживаются только отдельные треки (не плейлисты и не альбомы)"
+  "downloader.error.spotify_track_only": "со Spotify пока поддерживаются только отдельные треки (не плейлисты и не альбомы)",
+  "tool.convert_to_round.description": "Convert the attached or replied-to video or animation into a circular Telegram video note (кружочек), using the same conversion as /round, and send it in the current chat. Use when the user asks to make a video note / кружок / кружочек. Uses media already collected for this request; does not accept URLs or file paths. Send at most once per request.",
+  "tool.convert_to_round.sent": "Video note (кружочек) sent successfully. Briefly acknowledge delivery.",
+  "tool.convert_to_round.failed": "Video note conversion or delivery failed: {error}. Do not claim it was sent or retry during this request.",
+  "tool.convert_to_round.already_attempted": "Video note conversion was already attempted: {outcome}",
+  "tool.convert_to_voice.description": "Convert the attached or replied-to audio, video, or video note into a Telegram voice message (голосовое сообщение), using the same conversion as /voice, and send it in the current chat. Use when the user asks to make a voice message / гс / голосовое. Uses media already collected for this request; does not accept URLs or file paths. Send at most once per request.",
+  "tool.convert_to_voice.sent": "Voice message sent successfully. Briefly acknowledge delivery.",
+  "tool.convert_to_voice.failed": "Voice message conversion or delivery failed: {error}. Do not claim it was sent or retry during this request.",
+  "tool.convert_to_voice.already_attempted": "Voice message conversion was already attempted: {outcome}",
+  "tool.convert_to_audio.description": "Extract MP3 audio from the attached or replied-to video, video note, voice message, or audio file, using the same conversion as /audio, and send it in the current chat. Use when the user asks to extract audio / вытащить звук / сделать MP3. Uses media already collected for this request; does not accept URLs or file paths. Send at most once per request.",
+  "tool.convert_to_audio.sent": "MP3 audio sent successfully. Briefly acknowledge delivery.",
+  "tool.convert_to_audio.failed": "Audio extraction or delivery failed: {error}. Do not claim it was sent or retry during this request.",
+  "tool.convert_to_audio.already_attempted": "Audio extraction was already attempted: {outcome}"
 }

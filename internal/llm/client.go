@@ -278,6 +278,9 @@ func (c *Client) Ask(ctx context.Context, request Request) (string, error) {
 		systemPrompt = resources.Get("llm.default_system_prompt")
 	}
 	systemPrompt += "\n\n" + currentTime(c.cfg.LLMTimezone) + resources.Get("llm.prompt.current_date_instruction")
+	if capabilities := strings.TrimSpace(resources.Get("llm.prompt.bot_capabilities")); capabilities != "" {
+		systemPrompt += "\n\n" + capabilities
+	}
 	if request.IsOwner {
 		ownerPrompt := strings.TrimSpace(c.cfg.LLMOwnerPrompt)
 		if ownerPrompt == "" {

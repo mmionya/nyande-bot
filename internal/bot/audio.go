@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mmionya/nyande-bot/internal/downloader"
 	"github.com/mmionya/nyande-bot/internal/telegram"
 	"github.com/mmionya/nyande-bot/resources"
 )
@@ -88,68 +87,11 @@ func (b *Bot) convertMediaToAudioWithMetadata(ctx context.Context, data []byte, 
 
 func (b *Bot) audioCommand(ctx context.Context, message *telegram.Message) error {
 	attachments, collectionErr := b.collectLLMAttachments(ctx, message)
-	if collectionErr != nil {
-		logError(resources.Get("telegram.log_context.audio_attachments"), collectionErr)
-	}
-	var target *cachedAttachment
-	for i := range attachments {
-		switch attachments[i].Kind {
-		case "audio", "voice", "video", "animation", "video_note":
-			target = &attachments[i]
-		}
-		if target != nil {
-			break
-		}
-	}
-	if target == nil {
-		key := "telegram.audio.usage"
-		if collectionErr != nil {
-			key = "telegram.media.download_failed"
-			if isFileTooBig(collectionErr) {
-				key = "telegram.media.attachment_too_large"
-			}
-		}
-		_, err := b.telegram.SendMessage(ctx, message.Chat.ID, resources.Get(key), message.MessageID, nil)
-		return err
-	}
-
-	audio, err := b.convertMediaToAudioWithMetadata(ctx, target.Data, target.Name, target.Title, target.Performer, target.Album)
-	if err != nil {
+	if err := b.sendAudio(ctx, message, attachments, collectionErr); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		text := fmt.Sprintf(resources.Get("telegram.audio.convert_failed"), err)
-		if errors.Is(err, errAudioTooLarge) {
-			text = resources.Get("telegram.audio.too_large")
-		}
-		_, sendErr := b.telegram.SendMessage(ctx, message.Chat.ID, text, message.MessageID, nil)
-		return sendErr
-	}
-
-	uploadName := ""
-	if target.Title != "" || target.Performer != "" {
-		uploadName = downloader.MusicFilename(target.Performer, target.Title)
-	} else {
-		name := filepath.Base(strings.ReplaceAll(target.Name, "\\", "/"))
-		stem := strings.TrimSpace(strings.TrimSuffix(name, filepath.Ext(name)))
-		if stem == "" || stem == "." || stem == ".." {
-			stem = "audio"
-		}
-		uploadName = stem + ".mp3"
-	}
-	_, err = b.telegram.SendUpload(ctx, message.Chat.ID, telegram.Upload{
-		Kind:      "audio",
-		Name:      uploadName,
-		MIME:      "audio/mpeg",
-		Data:      audio,
-		Title:     target.Title,
-		Performer: target.Performer,
-		Duration:  target.Duration,
-		Thumbnail: target.Thumbnail,
-	}, message.MessageID)
-	if err != nil {
-		_, sendErr := b.telegram.SendMessage(ctx, message.Chat.ID,
-			fmt.Sprintf(resources.Get("telegram.audio.send_failed"), err), message.MessageID, nil)
+		_, sendErr := b.telegram.SendMessage(ctx, message.Chat.ID, err.Error(), message.MessageID, nil)
 		return sendErr
 	}
 	return nil
