@@ -234,6 +234,9 @@ func downloadErrorDiagnostic(full string) string {
 }
 
 func humanDownloadError(rawURL string, err error) string {
+	if errors.Is(err, downloader.ErrSpotifyTrackOnly) {
+		return resources.Get("downloader.error.spotify_track_only")
+	}
 	if errors.Is(err, downloader.ErrYouTubeTooLong) {
 		return resources.Get("downloader.error.youtube_too_long")
 	}

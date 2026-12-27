@@ -136,6 +136,9 @@ func (b *Bot) musicCommand(ctx context.Context, message *telegram.Message, comma
 			}
 			return b.sendMusic(ctx, message, s.tracks[number-1])
 		}
+		if downloader.IsSpotifyURL(query) {
+			return b.sendMusic(ctx, message, music.Track{URL: query})
+		}
 	}
 	text, source, err := musicQuery(query)
 	if err != nil {

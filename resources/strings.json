@@ -176,7 +176,7 @@
   "links.moderation.status_enabled": "Сейчас удаление неподдерживаемых ссылок в этом чате включено.",
   "links.moderation.usage": "Использование: /linkdelete [on|off]",
   "links.unsupported": "Ссылка не поддерживается.",
-  "links.unsupported_private": "Я умею скачивать медиа из TikTok, Instagram, X/Twitter, Xiaohongshu, Pinterest, YouTube и Reddit, а также прямые ссылки на фото и видео.",
+  "links.unsupported_private": "Я умею скачивать медиа из TikTok, Instagram, X/Twitter, Xiaohongshu, Pinterest, YouTube, Spotify (треки) и Reddit, а также прямые ссылки на фото и видео.",
   "links.usage": "Использование: /allowlink example.com",
   "memory.error": "Не удалось обратиться к долговременной памяти. Попробуй ещё раз позже.",
   "memory.forget.done": "Готово, воспоминание #{id} удалено.",
@@ -993,5 +993,6 @@
   "tool.mention_all.cooldown": "Mentioning everyone is on cooldown for %d more seconds in this chat.",
   "tool.mention_all.empty": "No known chat members to mention yet (only users who have spoken in this chat or are admins can be mentioned).",
   "tool.mention_all.already_attempted": "Mentioning everyone was already attempted in this request; not sending again.",
-  "tool.mention_all.done": "Successfully mentioned %d chat members in %d message(s). Briefly acknowledge."
+  "tool.mention_all.done": "Successfully mentioned %d chat members in %d message(s). Briefly acknowledge.",
+  "downloader.error.spotify_track_only": "со Spotify пока поддерживаются только отдельные треки (не плейлисты и не альбомы)"
 }

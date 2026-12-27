@@ -93,6 +93,13 @@ func (d *Downloader) downloadYouTubeMusic(ctx context.Context, value *url.URL) (
 // DownloadMusic produces one bounded MP3; temporary downloads and conversion
 // share the extractor gate with searches so small servers do not run them in parallel.
 func (d *Downloader) DownloadMusic(ctx context.Context, track music.Track) (Media, error) {
+	if IsSpotifyURL(track.URL) {
+		return d.DownloadSpotifyTrack(ctx, track.URL)
+	}
+	return d.downloadMusic(ctx, track, false)
+}
+
+func (d *Downloader) downloadMusic(ctx context.Context, track music.Track, preferTrackMeta bool) (Media, error) {
 	page, err := music.Identifier(track.URL)
 	if err != nil || !strings.HasPrefix(page, "https://") {
 		return Media{}, errors.New("invalid music track URL")
@@ -174,8 +181,8 @@ func (d *Downloader) DownloadMusic(ctx context.Context, track music.Track) (Medi
 		return Media{}, ErrMusicTooLarge
 	}
 	metadata := readMusicInfoJSON(filepath.Join(dir, "track.info.json"))
-	title, performer, album, duration := resolveMusicMetadata(metadata, track)
-	cover, thumbnail := d.musicCoverFromMetadata(ctx, metadata, track.ArtworkURL)
+	title, performer, album, duration := resolveMusicMetadataWithPriority(metadata, track, preferTrackMeta)
+	cover, thumbnail := d.musicCoverFromMetadata(ctx, metadata, track.ArtworkURL, preferTrackMeta)
 	if len(cover) > 0 || title != "" || performer != "" || album != "" {
 		if tagged, err := embedMusicMetadata(ctx, ffmpeg, dir, path, cover, title, performer, album, limit); err == nil {
 			path = tagged
@@ -214,12 +221,27 @@ func resolveYouTubeInfoMetadata(infoPath string) (title, performer, album string
 }
 
 func resolveMusicMetadata(metadata music.Metadata, fallback music.Track) (title, performer, album string, duration int) {
-	performer = firstNonEmpty(metadata.ResolvedAuthor(), cleanTopicChannel(fallback.Author))
-	if t := strings.TrimSpace(metadata.Track); t != "" {
-		title = t
+	return resolveMusicMetadataWithPriority(metadata, fallback, false)
+}
+
+func resolveMusicMetadataWithPriority(metadata music.Metadata, fallback music.Track, preferFallback bool) (title, performer, album string, duration int) {
+	if preferFallback {
+		performer = firstNonEmpty(cleanTopicChannel(fallback.Author), metadata.ResolvedAuthor())
+		if t := strings.TrimSpace(fallback.Title); t != "" {
+			title = t
+		} else if t := strings.TrimSpace(metadata.Track); t != "" {
+			title = t
+		} else {
+			title = stripDuplicatePerformerPrefix(strings.TrimSpace(metadata.Title), performer)
+		}
 	} else {
-		rawTitle := firstNonEmpty(strings.TrimSpace(metadata.Title), strings.TrimSpace(fallback.Title))
-		title = stripDuplicatePerformerPrefix(rawTitle, performer)
+		performer = firstNonEmpty(metadata.ResolvedAuthor(), cleanTopicChannel(fallback.Author))
+		if t := strings.TrimSpace(metadata.Track); t != "" {
+			title = t
+		} else {
+			rawTitle := firstNonEmpty(strings.TrimSpace(metadata.Title), strings.TrimSpace(fallback.Title))
+			title = stripDuplicatePerformerPrefix(rawTitle, performer)
+		}
 	}
 	title = clipRunes(cleanMetadataText(title), 200)
 	performer = clipRunes(cleanMetadataText(performer), 120)

@@ -93,6 +93,8 @@ func (d *Downloader) Download(ctx context.Context, rawURL string) (Result, error
 		operation = d.downloadPinterest
 	case IsYouTubeMusic(parsed):
 		operation = d.downloadYouTubeMusic
+	case IsSpotify(parsed):
+		operation = d.downloadSpotify
 	case IsYouTube(parsed):
 		operation = d.downloadYTDLP
 	case isDirectMedia(parsed):
@@ -138,7 +140,7 @@ func Supported(raw string) bool {
 	}
 	return IsTikTok(parsed) || IsInstagram(parsed) || IsTwitter(parsed) ||
 		IsReddit(parsed) || IsXiaohongshu(parsed) || IsPinterest(parsed) ||
-		IsYouTube(parsed) || isDirectMedia(parsed)
+		IsYouTube(parsed) || IsSpotify(parsed) || isDirectMedia(parsed)
 }
 
 func AllowedHost(raw string) bool {

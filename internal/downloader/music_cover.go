@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/mmionya/nyande-bot/internal/music"
@@ -40,17 +41,23 @@ func readMusicInfoJSON(infoPath string) music.Metadata {
 // Prefer full extraction metadata to the often small/missing flat-search image.
 func (d *Downloader) musicCover(ctx context.Context, directory, searchArtwork string) ([]byte, []byte) {
 	metadata := readMusicInfoJSON(filepath.Join(directory, "track.info.json"))
-	return d.musicCoverFromMetadata(ctx, metadata, searchArtwork)
+	return d.musicCoverFromMetadata(ctx, metadata, searchArtwork, false)
 }
 
-func (d *Downloader) musicCoverFromMetadata(ctx context.Context, metadata music.Metadata, searchArtwork string) ([]byte, []byte) {
+func (d *Downloader) musicCoverFromMetadata(ctx context.Context, metadata music.Metadata, searchArtwork string, preferSearchArtwork bool) ([]byte, []byte) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	candidates := []string{metadata.Thumbnail}
-	for i := len(metadata.Thumbnails) - 1; i >= 0 && len(candidates) < 3; i-- {
+	var candidates []string
+	if preferSearchArtwork && strings.TrimSpace(searchArtwork) != "" {
+		candidates = append(candidates, searchArtwork)
+	}
+	candidates = append(candidates, metadata.Thumbnail)
+	for i := len(metadata.Thumbnails) - 1; i >= 0 && len(candidates) < 4; i-- {
 		candidates = append(candidates, metadata.Thumbnails[i].URL)
 	}
-	candidates = append(candidates, searchArtwork)
+	if !preferSearchArtwork {
+		candidates = append(candidates, searchArtwork)
+	}
 	seen := make(map[string]bool)
 	// Use the existing public-address and redirect checks with a smaller byte cap.
 	images := &Downloader{cfg: d.cfg, client: d.client}
