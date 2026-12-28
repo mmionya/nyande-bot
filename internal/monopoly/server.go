@@ -185,10 +185,18 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Room     string `json:"room"`
-		Action   string `json:"action"`
-		Space    int    `json:"space"`
-		InitData string `json:"initData"`
+		Room         string        `json:"room"`
+		Action       string        `json:"action"`
+		Space        int           `json:"space"`
+		Amount       int           `json:"amount"`
+		TradeID      string        `json:"trade_id"`
+		ToID         int64         `json:"to_id"`
+		OfferCash    int           `json:"offer_cash"`
+		RequestCash  int           `json:"request_cash"`
+		OfferProps   []int         `json:"offer_props"`
+		RequestProps []int         `json:"request_props"`
+		Settings     *GameSettings `json:"settings"`
+		InitData     string        `json:"initData"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "некорректный запрос"})
@@ -211,6 +219,12 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) {
 		snap, err = room.Join(user.ID, user.DisplayName())
 	case "add_bot":
 		snap, err = room.AddBot(user.ID)
+	case "update_settings":
+		if body.Settings == nil {
+			err = errors.New("не переданы настройки")
+		} else {
+			snap, err = room.UpdateSettings(user.ID, *body.Settings)
+		}
 	case "start":
 		snap, err = room.Start(user.ID)
 	case "roll":
@@ -221,10 +235,22 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) {
 		snap, err = room.Buy(user.ID)
 	case "skip_buy":
 		snap, err = room.SkipBuy(user.ID)
+	case "bid":
+		snap, err = room.Bid(user.ID, body.Amount)
+	case "pass_auction":
+		snap, err = room.PassAuction(user.ID)
 	case "build":
 		snap, err = room.BuildHouse(user.ID, body.Space)
+	case "sell_house":
+		snap, err = room.SellHouse(user.ID, body.Space)
 	case "mortgage":
 		snap, err = room.Mortgage(user.ID, body.Space)
+	case "propose_trade":
+		snap, err = room.ProposeTrade(user.ID, body.ToID, body.OfferCash, body.RequestCash, body.OfferProps, body.RequestProps)
+	case "accept_trade":
+		snap, err = room.AcceptTrade(user.ID, body.TradeID)
+	case "decline_trade":
+		snap, err = room.DeclineTrade(user.ID, body.TradeID)
 	case "end_turn":
 		snap, err = room.EndTurn(user.ID)
 	case "surrender":

@@ -21,23 +21,40 @@ const (
 type TurnPhase string
 
 const (
-	PhaseRoll      TurnPhase = "roll"       // Current player must roll dice (or pay jail fine)
-	PhaseBuy       TurnPhase = "buy"        // Landed on unowned property: buy or skip
-	PhasePostRoll  TurnPhase = "post_roll"  // May build/mortgage/sell or end turn (or roll again on doubles)
+	PhaseRoll     TurnPhase = "roll"      // Current player must roll dice (or pay jail fine)
+	PhaseBuy      TurnPhase = "buy"       // Landed on unowned property: buy or auction/skip
+	PhaseAuction  TurnPhase = "auction"   // Live bidding among all non-bankrupt players
+	PhasePostRoll TurnPhase = "post_roll" // May build/sell/mortgage/trade or end turn
 )
 
+type GameSettings struct {
+	StartingCash  int  `json:"starting_cash"`  // 1500, 2000, or 2500
+	DoubleOnStart bool `json:"double_on_start"` // +$300 when landing directly on Start
+	Auctions      bool `json:"auctions"`       // Trigger auction when player declines to buy
+	NoRentInJail  bool `json:"no_rent_in_jail"` // Owners in jail don't collect rent
+}
+
+func defaultSettings() GameSettings {
+	return GameSettings{
+		StartingCash:  StartingCash,
+		DoubleOnStart: true,
+		Auctions:      true,
+		NoRentInJail:  false,
+	}
+}
+
 type Player struct {
-	ID             int64  `json:"id"`
-	Name           string `json:"name"`
-	Token          string `json:"token"`
-	Color          string `json:"color"`
-	IsBot          bool   `json:"is_bot"`
-	Money          int    `json:"money"`
-	Position       int    `json:"position"`
-	InJail         bool   `json:"in_jail"`
-	JailTurns      int    `json:"jail_turns"`
-	JailFreeCards  int    `json:"jail_free_cards"`
-	Bankrupt       bool   `json:"bankrupt"`
+	ID            int64  `json:"id"`
+	Name          string `json:"name"`
+	Token         string `json:"token"`
+	Color         string `json:"color"`
+	IsBot         bool   `json:"is_bot"`
+	Money         int    `json:"money"`
+	Position      int    `json:"position"`
+	InJail        bool   `json:"in_jail"`
+	JailTurns     int    `json:"jail_turns"`
+	JailFreeCards int    `json:"jail_free_cards"`
+	Bankrupt      bool   `json:"bankrupt"`
 }
 
 type PropertyState struct {
@@ -46,71 +63,91 @@ type PropertyState struct {
 	Mortgaged bool  `json:"mortgaged"`
 }
 
+type AuctionState struct {
+	SpaceIndex int             `json:"space_index"`
+	HighestBid int             `json:"highest_bid"`
+	BidderID   int64           `json:"bidder_id"`
+	Passed     map[int64]bool  `json:"passed"`
+}
+
+type TradeOffer struct {
+	ID          string `json:"id"`
+	FromID      int64  `json:"from_id"`
+	ToID        int64  `json:"to_id"`
+	OfferCash   int    `json:"offer_cash"`
+	RequestCash int    `json:"request_cash"`
+	OfferProps  []int  `json:"offer_props"`
+	RequestProps []int `json:"request_props"`
+}
+
 type LogEntry struct {
 	ID   int    `json:"id"`
 	Text string `json:"text"`
 }
 
 type RoomSnapshot struct {
-	ID            string                `json:"id"`
-	ChatID        int64                 `json:"chat_id"`
-	HostID        int64                 `json:"host_id"`
-	Status        Status                `json:"status"`
-	Phase         TurnPhase             `json:"phase"`
-	TurnIndex     int                   `json:"turn_index"`
-	LastDice      [2]int                `json:"last_dice"`
-	DoublesCount  int                   `json:"doubles_count"`
-	CanRollAgain  bool                  `json:"can_roll_again"`
-	Players       []Player              `json:"players"`
-	Properties    map[int]PropertyState `json:"properties"`
-	Log           []LogEntry            `json:"log"`
-	WinnerID      int64                 `json:"winner_id,omitempty"`
-	Version       int                   `json:"version"`
-	Board         [BoardSize]Space      `json:"board"`
+	ID           string                `json:"id"`
+	ChatID       int64                 `json:"chat_id"`
+	HostID       int64                 `json:"host_id"`
+	Status       Status                `json:"status"`
+	Phase        TurnPhase             `json:"phase"`
+	TurnIndex    int                   `json:"turn_index"`
+	LastDice     [2]int                `json:"last_dice"`
+	DoublesCount int                   `json:"doubles_count"`
+	CanRollAgain bool                  `json:"can_roll_again"`
+	Settings     GameSettings          `json:"settings"`
+	Players      []Player              `json:"players"`
+	Properties   map[int]PropertyState `json:"properties"`
+	Auction      *AuctionState         `json:"auction,omitempty"`
+	Trades       []TradeOffer          `json:"trades,omitempty"`
+	Log          []LogEntry            `json:"log"`
+	WinnerID     int64                 `json:"winner_id,omitempty"`
+	Version      int                   `json:"version"`
+	Board        [BoardSize]Space      `json:"board"`
 }
 
 type card struct {
 	text       string
 	moneyDelta int
-	moveTo     int  // -1 = no move
-	moveDelta  int  // relative move (e.g. -3)
+	moveTo     int
+	moveDelta  int
 	toJail     bool
 	jailFree   bool
-	fromEach   int  // collect from every other active player
-	perHouse   int  // repair cost per house
-	perHotel   int  // repair cost per hotel
+	fromEach   int
+	perHouse   int
+	perHotel   int
 }
 
 var chanceDeck = []card{
-	{text: "Отправляйтесь на Старт (+200₽)", moveTo: 0},
-	{text: "Пройдите на ул. Арбат", moveTo: 39},
-	{text: "Пройдите на ул. Тверская", moveTo: 21},
-	{text: "Пройдите на ул. Полянка", moveTo: 11},
-	{text: "Дивиденды от банка: +50₽", moneyDelta: 50, moveTo: -1},
-	{text: "Выиграли в конкурсе красоты: +150₽", moneyDelta: 150, moveTo: -1},
-	{text: "Штраф за превышение скорости: -15₽", moneyDelta: -15, moveTo: -1},
+	{text: "Отправляйтесь на Старт (+$200)", moveTo: 0},
+	{text: "Перелёт в Нью-Йорк!", moveTo: 39},
+	{text: "Перелёт в Шанхай!", moveTo: 24},
+	{text: "Перелёт в Венецию!", moveTo: 11},
+	{text: "Дивиденды от банка: +$50", moneyDelta: 50, moveTo: -1},
+	{text: "Выиграли в турнире: +$150", moneyDelta: 150, moveTo: -1},
+	{text: "Штраф за парковку: -$15", moneyDelta: -15, moveTo: -1},
 	{text: "Вернитесь на 3 клетки назад", moveTo: -1, moveDelta: -3},
 	{text: "Карта «Выход из тюрьмы бесплатно»!", moveTo: -1, jailFree: true},
 	{text: "Отправляйтесь прямо в тюрьму!", moveTo: -1, toJail: true},
-	{text: "Капитальный ремонт: 25₽ за дом, 100₽ за отель", moveTo: -1, perHouse: 25, perHotel: 100},
+	{text: "Ремонт недвижимости: $25 за дом, $100 за отель", moveTo: -1, perHouse: 25, perHotel: 100},
 }
 
 var chestDeck = []card{
-	{text: "Банковская ошибка в вашу пользу: +200₽", moneyDelta: 200, moveTo: -1},
-	{text: "С днём рождения! Каждый игрок дарит вам 10₽", moveTo: -1, fromEach: 10},
-	{text: "Возврат налога: +20₽", moneyDelta: 20, moveTo: -1},
-	{text: "Наследство: +100₽", moneyDelta: 100, moveTo: -1},
-	{text: "Оплата врача: -50₽", moneyDelta: -50, moveTo: -1},
-	{text: "Оплата больницы: -100₽", moneyDelta: -100, moveTo: -1},
+	{text: "Банковская ошибка в вашу пользу: +$200", moneyDelta: 200, moveTo: -1},
+	{text: "С днём рождения! Каждый игрок дарит вам $10", moveTo: -1, fromEach: 10},
+	{text: "Возврат налога: +$20", moneyDelta: 20, moveTo: -1},
+	{text: "Наследство: +$100", moneyDelta: 100, moveTo: -1},
+	{text: "Оплата страховки: -$50", moneyDelta: -50, moveTo: -1},
+	{text: "Счёт из клиники: -$100", moneyDelta: -100, moveTo: -1},
 	{text: "Карта «Выход из тюрьмы бесплатно»!", moveTo: -1, jailFree: true},
-	{text: "Отправляйтесь на Старт (+200₽)", moveTo: 0},
+	{text: "Отправляйтесь на Старт (+$200)", moveTo: 0},
 	{text: "Отправляйтесь в тюрьму!", moveTo: -1, toJail: true},
-	{text: "Ремонт улиц: 40₽ за дом, 115₽ за отель", moveTo: -1, perHouse: 40, perHotel: 115},
+	{text: "Налог на благоустройство: $40 за дом, $115 за отель", moveTo: -1, perHouse: 40, perHotel: 115},
 }
 
 var (
 	playerTokens = []string{"🐱", "🦊", "🐰", "🐼", "🐸", "🦄"}
-	playerColors = []string{"#A855F7", "#F97316", "#EC4899", "#10B981", "#3B82F6", "#EAB308"}
+	playerColors = []string{"#A855F7", "#F97316", "#EC4899", "#10B981", "#38BDF8", "#FACC15"}
 )
 
 type Room struct {
@@ -124,8 +161,11 @@ type Room struct {
 	lastDice     [2]int
 	doublesCount int
 	canRollAgain bool
+	settings     GameSettings
 	players      []Player
 	properties   map[int]PropertyState
+	auction      *AuctionState
+	trades       []TradeOffer
 	log          []LogEntry
 	nextLogID    int
 	winnerID     int64
@@ -178,8 +218,6 @@ func randomInt(max int) int {
 	return int(n.Int64())
 }
 
-// CreateOrGetForChat returns an active (lobby or playing) room for chatID,
-// or creates a fresh lobby room hosted by hostID.
 func (m *Manager) CreateOrGetForChat(chatID, hostID int64, hostName string) (*Room, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -201,15 +239,16 @@ func (m *Manager) CreateOrGetForChat(chatID, hostID int64, hostName string) (*Ro
 		hostID:       hostID,
 		status:       StatusLobby,
 		phase:        PhaseRoll,
+		settings:     defaultSettings(),
 		properties:   make(map[int]PropertyState),
 		subscribers:  make(map[chan RoomSnapshot]struct{}),
 		updatedAt:    time.Now(),
 		rollFunc:     func() (int, int) { return randomDie(), randomDie() },
-		botStepDelay: 900 * time.Millisecond,
+		botStepDelay: 850 * time.Millisecond,
 		onFinish:     m.onFinish,
 	}
 	r.addPlayerLocked(hostID, hostName, false)
-	r.appendLogLocked(fmt.Sprintf("%s создал(а) комнату Монополии", hostName))
+	r.appendLogLocked(fmt.Sprintf("%s создал(а) комнату", hostName))
 	m.rooms[id] = r
 	if chatID != 0 {
 		m.byChat[chatID] = id
@@ -257,6 +296,31 @@ func (r *Room) snapshotLocked() RoomSnapshot {
 	}
 	logs := make([]LogEntry, len(r.log))
 	copy(logs, r.log)
+	var auctionCopy *AuctionState
+	if r.auction != nil {
+		passed := make(map[int64]bool, len(r.auction.Passed))
+		for k, v := range r.auction.Passed {
+			passed[k] = v
+		}
+		auctionCopy = &AuctionState{
+			SpaceIndex: r.auction.SpaceIndex,
+			HighestBid: r.auction.HighestBid,
+			BidderID:   r.auction.BidderID,
+			Passed:     passed,
+		}
+	}
+	trades := make([]TradeOffer, len(r.trades))
+	for i, tr := range r.trades {
+		trades[i] = TradeOffer{
+			ID:           tr.ID,
+			FromID:       tr.FromID,
+			ToID:         tr.ToID,
+			OfferCash:    tr.OfferCash,
+			RequestCash:  tr.RequestCash,
+			OfferProps:   append([]int(nil), tr.OfferProps...),
+			RequestProps: append([]int(nil), tr.RequestProps...),
+		}
+	}
 	return RoomSnapshot{
 		ID:           r.id,
 		ChatID:       r.chatID,
@@ -267,8 +331,11 @@ func (r *Room) snapshotLocked() RoomSnapshot {
 		LastDice:     r.lastDice,
 		DoublesCount: r.doublesCount,
 		CanRollAgain: r.canRollAgain,
+		Settings:     r.settings,
 		Players:      players,
 		Properties:   props,
+		Auction:      auctionCopy,
+		Trades:       trades,
 		Log:          logs,
 		WinnerID:     r.winnerID,
 		Version:      r.version,
@@ -314,8 +381,8 @@ func (r *Room) broadcastLocked() {
 func (r *Room) appendLogLocked(text string) {
 	r.nextLogID++
 	r.log = append(r.log, LogEntry{ID: r.nextLogID, Text: text})
-	if len(r.log) > 40 {
-		r.log = r.log[len(r.log)-40:]
+	if len(r.log) > 50 {
+		r.log = r.log[len(r.log)-50:]
 	}
 }
 
@@ -338,9 +405,29 @@ func (r *Room) addPlayerLocked(userID int64, name string, isBot bool) error {
 		Token: playerTokens[idx%len(playerTokens)],
 		Color: playerColors[idx%len(playerColors)],
 		IsBot: isBot,
-		Money: StartingCash,
+		Money: r.settings.StartingCash,
 	})
 	return nil
+}
+
+func (r *Room) UpdateSettings(requesterID int64, next GameSettings) (RoomSnapshot, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.status != StatusLobby {
+		return RoomSnapshot{}, errors.New("настройки можно менять только в лобби")
+	}
+	if requesterID != r.hostID {
+		return RoomSnapshot{}, errors.New("только хост может менять правила")
+	}
+	if next.StartingCash != 1500 && next.StartingCash != 2000 && next.StartingCash != 2500 {
+		next.StartingCash = StartingCash
+	}
+	r.settings = next
+	for i := range r.players {
+		r.players[i].Money = next.StartingCash
+	}
+	r.broadcastLocked()
+	return r.snapshotLocked(), nil
 }
 
 func (r *Room) Join(userID int64, name string) (RoomSnapshot, error) {
@@ -401,6 +488,9 @@ func (r *Room) Start(requesterID int64) (RoomSnapshot, error) {
 	}
 	if len(r.players) < 2 {
 		return RoomSnapshot{}, errors.New("нужно минимум 2 игрока (или добавь бота Нянде)")
+	}
+	for i := range r.players {
+		r.players[i].Money = r.settings.StartingCash
 	}
 	r.status = StatusPlaying
 	r.turnIndex = 0
@@ -467,7 +557,7 @@ func (r *Room) Roll(userID int64) (RoomSnapshot, error) {
 			if p.JailTurns >= 3 {
 				p.InJail = false
 				p.JailTurns = 0
-				r.appendLogLocked(fmt.Sprintf("%s выбросил(а) %d+%d — 3-й ход в тюрьме, оплачен штраф %d₽", p.Name, d1, d2, JailFine))
+				r.appendLogLocked(fmt.Sprintf("%s выбросил(а) %d+%d — 3-й ход в тюрьме, штраф $%d", p.Name, d1, d2, JailFine))
 				if r.chargePlayerLocked(p, JailFine, 0) {
 					r.moveAndResolveLocked(p, total, false)
 				}
@@ -480,7 +570,7 @@ func (r *Room) Roll(userID int64) (RoomSnapshot, error) {
 		if isDouble {
 			r.doublesCount++
 			if r.doublesCount >= 3 {
-				r.appendLogLocked(fmt.Sprintf("%s выбросил(а) 3 дубля подряд (%d+%d) — отправляется в тюрьму!", p.Name, d1, d2))
+				r.appendLogLocked(fmt.Sprintf("%s выбросил(а) 3 дубля подряд (%d+%d) — в тюрьму!", p.Name, d1, d2))
 				r.sendToJailLocked(p)
 				r.phase = PhasePostRoll
 				r.broadcastLocked()
@@ -519,12 +609,12 @@ func (r *Room) PayJailFine(userID int64) (RoomSnapshot, error) {
 		return r.snapshotLocked(), nil
 	}
 	if p.Money < JailFine {
-		return RoomSnapshot{}, errors.New("недостаточно средств для оплаты штрафа 50₽")
+		return RoomSnapshot{}, errors.New("недостаточно средств для оплаты штрафа $50")
 	}
 	p.Money -= JailFine
 	p.InJail = false
 	p.JailTurns = 0
-	r.appendLogLocked(fmt.Sprintf("%s заплатил(а) %d₽ и вышел(ла) из тюрьмы", p.Name, JailFine))
+	r.appendLogLocked(fmt.Sprintf("%s заплатил(а) $%d и вышел(ла) из тюрьмы", p.Name, JailFine))
 	r.broadcastLocked()
 	return r.snapshotLocked(), nil
 }
@@ -544,8 +634,12 @@ func (r *Room) moveAndResolveLocked(p *Player, steps int, grantExtraRoll bool) {
 		newPos += BoardSize
 	}
 	if steps > 0 && oldPos+steps >= BoardSize {
-		p.Money += GoReward
-		r.appendLogLocked(fmt.Sprintf("%s прошёл(ла) Старт и получил(а) +%d₽", p.Name, GoReward))
+		reward := GoReward
+		if newPos == 0 && r.settings.DoubleOnStart {
+			reward = 300
+		}
+		p.Money += reward
+		r.appendLogLocked(fmt.Sprintf("%s прошёл(ла) Старт и получил(а) +$%d", p.Name, reward))
 	}
 	p.Position = newPos
 	r.resolveCurrentSpaceLocked(p, grantExtraRoll)
@@ -553,8 +647,12 @@ func (r *Room) moveAndResolveLocked(p *Player, steps int, grantExtraRoll bool) {
 
 func (r *Room) moveToSpaceLocked(p *Player, target int, grantExtraRoll bool) {
 	if target <= p.Position {
-		p.Money += GoReward
-		r.appendLogLocked(fmt.Sprintf("%s прошёл(ла) Старт и получил(а) +%d₽", p.Name, GoReward))
+		reward := GoReward
+		if target == 0 && r.settings.DoubleOnStart {
+			reward = 300
+		}
+		p.Money += reward
+		r.appendLogLocked(fmt.Sprintf("%s прошёл(ла) Старт и получил(а) +$%d", p.Name, reward))
 	}
 	p.Position = target
 	r.resolveCurrentSpaceLocked(p, grantExtraRoll)
@@ -571,12 +669,12 @@ func (r *Room) resolveCurrentSpaceLocked(p *Player, grantExtraRoll bool) {
 		r.sendToJailLocked(p)
 		r.phase = PhasePostRoll
 	case SpaceTax:
-		r.appendLogLocked(fmt.Sprintf("%s платит «%s»: -%d₽", p.Name, space.Name, space.TaxAmount))
+		r.appendLogLocked(fmt.Sprintf("%s платит «%s»: -$%d", p.Name, space.Name, space.TaxAmount))
 		if r.chargePlayerLocked(p, space.TaxAmount, 0) {
 			r.phase = PhasePostRoll
 		}
 	case SpaceChance:
-		r.drawCardLocked(p, chanceDeck, "Шанс", grantExtraRoll)
+		r.drawCardLocked(p, chanceDeck, "Сюрприз", grantExtraRoll)
 	case SpaceChest:
 		r.drawCardLocked(p, chestDeck, "Казна", grantExtraRoll)
 	case SpaceStreet, SpaceRailroad, SpaceUtility:
@@ -590,17 +688,22 @@ func (r *Room) resolveCurrentSpaceLocked(p *Player, grantExtraRoll bool) {
 			return
 		}
 		if prop.Mortgaged {
-			r.appendLogLocked(fmt.Sprintf("%s на клетке %s (в залоге, аренда не взимается)", p.Name, space.Name))
+			r.appendLogLocked(fmt.Sprintf("%s в %s (в залоге, аренда $0)", p.Name, space.Name))
+			r.phase = PhasePostRoll
+			return
+		}
+		ownerIdx := r.playerIndexLocked(prop.OwnerID)
+		if ownerIdx >= 0 && r.settings.NoRentInJail && r.players[ownerIdx].InJail {
+			r.appendLogLocked(fmt.Sprintf("%s в %s (владелец в тюрьме, аренда $0)", p.Name, space.Name))
 			r.phase = PhasePostRoll
 			return
 		}
 		rent := r.calculateRentLocked(space, prop)
-		ownerIdx := r.playerIndexLocked(prop.OwnerID)
 		ownerName := "владельцу"
 		if ownerIdx >= 0 {
 			ownerName = r.players[ownerIdx].Name
 		}
-		r.appendLogLocked(fmt.Sprintf("%s платит аренду %d₽ игроку %s за «%s»", p.Name, rent, ownerName, space.Name))
+		r.appendLogLocked(fmt.Sprintf("%s платит аренду $%d игроку %s за %s", p.Name, rent, ownerName, space.Name))
 		if r.chargePlayerLocked(p, rent, prop.OwnerID) {
 			r.phase = PhasePostRoll
 		}
@@ -657,7 +760,7 @@ func (r *Room) drawCardLocked(p *Player, deck []card, label string, grantExtraRo
 			}
 		}
 		if cost > 0 {
-			r.appendLogLocked(fmt.Sprintf("%s платит за ремонт %d₽", p.Name, cost))
+			r.appendLogLocked(fmt.Sprintf("%s платит за ремонт $%d", p.Name, cost))
 			if !r.chargePlayerLocked(p, cost, 0) {
 				return
 			}
@@ -740,9 +843,6 @@ func (r *Room) calculateRentLocked(space Space, prop PropertyState) int {
 	return 0
 }
 
-// chargePlayerLocked deducts amount from p (crediting creditorID if != 0).
-// If p cannot pay, liquidates houses/mortgages automatically; if still short, bankrupts p.
-// Returns true if p survived, false if p went bankrupt.
 func (r *Room) chargePlayerLocked(p *Player, amount int, creditorID int64) bool {
 	if p.Money >= amount {
 		p.Money -= amount
@@ -753,7 +853,6 @@ func (r *Room) chargePlayerLocked(p *Player, amount int, creditorID int64) bool 
 		}
 		return true
 	}
-	// Auto-sell houses and mortgage properties to save player from accidental bankruptcy.
 	for p.Money < amount {
 		sold := false
 		for idx, prop := range r.properties {
@@ -761,7 +860,7 @@ func (r *Room) chargePlayerLocked(p *Player, amount int, creditorID int64) bool 
 				prop.Houses--
 				r.properties[idx] = prop
 				p.Money += Board[idx].HouseCost / 2
-				r.appendLogLocked(fmt.Sprintf("%s продал(а) дом на «%s» (+%d₽)", p.Name, Board[idx].ShortName, Board[idx].HouseCost/2))
+				r.appendLogLocked(fmt.Sprintf("%s продал(а) дом в %s (+$%d)", p.Name, Board[idx].ShortName, Board[idx].HouseCost/2))
 				sold = true
 				break
 			}
@@ -775,7 +874,7 @@ func (r *Room) chargePlayerLocked(p *Player, amount int, creditorID int64) bool 
 				prop.Mortgaged = true
 				r.properties[idx] = prop
 				p.Money += Board[idx].Price / 2
-				r.appendLogLocked(fmt.Sprintf("%s заложил(а) «%s» (+%d₽)", p.Name, Board[idx].ShortName, Board[idx].Price/2))
+				r.appendLogLocked(fmt.Sprintf("%s заложил(а) %s (+$%d)", p.Name, Board[idx].ShortName, Board[idx].Price/2))
 				mortgaged = true
 				break
 			}
@@ -817,7 +916,15 @@ func (r *Room) bankruptPlayerLocked(p *Player, creditorID int64) {
 			delete(r.properties, idx)
 		}
 	}
-	r.appendLogLocked(fmt.Sprintf("💀 %s обанкротился(лась) и выбыл(а) из игры!", p.Name))
+	// Remove trades involving the bankrupt player.
+	filtered := r.trades[:0]
+	for _, tr := range r.trades {
+		if tr.FromID != p.ID && tr.ToID != p.ID {
+			filtered = append(filtered, tr)
+		}
+	}
+	r.trades = filtered
+	r.appendLogLocked(fmt.Sprintf("💀 %s обанкротился(лась) и выбыл(а)!", p.Name))
 	r.canRollAgain = false
 	r.doublesCount = 0
 	if !r.checkWinnerLocked() {
@@ -837,7 +944,8 @@ func (r *Room) checkWinnerLocked() bool {
 	if alive <= 1 && r.status == StatusPlaying {
 		r.status = StatusFinished
 		r.winnerID = lastAlive.ID
-		r.appendLogLocked(fmt.Sprintf("🏆 Победитель: %s (%d₽)!", lastAlive.Name, lastAlive.Money))
+		r.auction = nil
+		r.appendLogLocked(fmt.Sprintf("🏆 Победитель: %s ($%d)!", lastAlive.Name, lastAlive.Money))
 		if r.onFinish != nil {
 			snap := r.snapshotLocked()
 			go r.onFinish(snap)
@@ -865,11 +973,11 @@ func (r *Room) Buy(userID int64) (RoomSnapshot, error) {
 		return RoomSnapshot{}, errors.New("у этой клетки уже есть владелец")
 	}
 	if p.Money < space.Price {
-		return RoomSnapshot{}, fmt.Errorf("недостаточно денег: нужно %d₽, есть %d₽", space.Price, p.Money)
+		return RoomSnapshot{}, fmt.Errorf("недостаточно денег: нужно $%d, есть $%d", space.Price, p.Money)
 	}
 	p.Money -= space.Price
 	r.properties[space.Index] = PropertyState{OwnerID: p.ID}
-	r.appendLogLocked(fmt.Sprintf("%s купил(а) «%s» за %d₽", p.Name, space.Name, space.Price))
+	r.appendLogLocked(fmt.Sprintf("%s купил(а) %s за $%d", p.Name, space.Name, space.Price))
 	r.phase = PhasePostRoll
 	r.broadcastLocked()
 	r.maybeScheduleBotLocked()
@@ -886,11 +994,104 @@ func (r *Room) SkipBuy(userID int64) (RoomSnapshot, error) {
 	if r.phase != PhaseBuy {
 		return RoomSnapshot{}, errors.New("сейчас не этап покупки")
 	}
-	r.appendLogLocked(fmt.Sprintf("%s отказался(лась) от покупки «%s»", p.Name, Board[p.Position].Name))
-	r.phase = PhasePostRoll
+	space := Board[p.Position]
+	if r.settings.Auctions {
+		r.auction = &AuctionState{
+			SpaceIndex: space.Index,
+			HighestBid: 0,
+			BidderID:   0,
+			Passed:     make(map[int64]bool),
+		}
+		r.phase = PhaseAuction
+		r.appendLogLocked(fmt.Sprintf("🔨 %s выставил(а) %s на аукцион!", p.Name, space.Name))
+	} else {
+		r.appendLogLocked(fmt.Sprintf("%s пропустил(а) покупку %s", p.Name, space.Name))
+		r.phase = PhasePostRoll
+	}
 	r.broadcastLocked()
 	r.maybeScheduleBotLocked()
 	return r.snapshotLocked(), nil
+}
+
+func (r *Room) Bid(userID int64, amount int) (RoomSnapshot, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.status != StatusPlaying || r.phase != PhaseAuction || r.auction == nil {
+		return RoomSnapshot{}, errors.New("сейчас нет активного аукциона")
+	}
+	idx := r.playerIndexLocked(userID)
+	if idx < 0 || r.players[idx].Bankrupt {
+		return RoomSnapshot{}, errors.New("вы не участвуете в игре")
+	}
+	if r.auction.Passed[userID] {
+		return RoomSnapshot{}, errors.New("вы уже спасовали в этом аукционе")
+	}
+	minBid := r.auction.HighestBid + 10
+	if r.auction.HighestBid == 0 {
+		minBid = 10
+	}
+	if amount < minBid {
+		return RoomSnapshot{}, fmt.Errorf("минимальная ставка — $%d", minBid)
+	}
+	if r.players[idx].Money < amount {
+		return RoomSnapshot{}, fmt.Errorf("недостаточно средств ($%d)", r.players[idx].Money)
+	}
+	r.auction.HighestBid = amount
+	r.auction.BidderID = userID
+	r.appendLogLocked(fmt.Sprintf("🔨 %s ставит $%d за %s", r.players[idx].Name, amount, Board[r.auction.SpaceIndex].Name))
+	r.checkAuctionEndLocked()
+	r.broadcastLocked()
+	r.maybeScheduleBotLocked()
+	return r.snapshotLocked(), nil
+}
+
+func (r *Room) PassAuction(userID int64) (RoomSnapshot, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.status != StatusPlaying || r.phase != PhaseAuction || r.auction == nil {
+		return RoomSnapshot{}, errors.New("сейчас нет активного аукциона")
+	}
+	idx := r.playerIndexLocked(userID)
+	if idx < 0 || r.players[idx].Bankrupt {
+		return RoomSnapshot{}, errors.New("вы не участвуете в игре")
+	}
+	if r.auction.BidderID == userID {
+		return RoomSnapshot{}, errors.New("вы уже лидируете в аукционе")
+	}
+	r.auction.Passed[userID] = true
+	r.checkAuctionEndLocked()
+	r.broadcastLocked()
+	r.maybeScheduleBotLocked()
+	return r.snapshotLocked(), nil
+}
+
+func (r *Room) checkAuctionEndLocked() {
+	if r.auction == nil {
+		return
+	}
+	remaining := 0
+	var lastRemaining int64
+	for _, p := range r.players {
+		if p.Bankrupt || r.auction.Passed[p.ID] {
+			continue
+		}
+		remaining++
+		lastRemaining = p.ID
+	}
+	if remaining == 0 || (remaining == 1 && r.auction.BidderID == lastRemaining && r.auction.HighestBid > 0) {
+		space := Board[r.auction.SpaceIndex]
+		if r.auction.BidderID != 0 && r.auction.HighestBid > 0 {
+			if idx := r.playerIndexLocked(r.auction.BidderID); idx >= 0 && r.players[idx].Money >= r.auction.HighestBid {
+				r.players[idx].Money -= r.auction.HighestBid
+				r.properties[space.Index] = PropertyState{OwnerID: r.auction.BidderID}
+				r.appendLogLocked(fmt.Sprintf("🎉 %s выиграл(а) аукцион за %s ($%d)!", r.players[idx].Name, space.Name, r.auction.HighestBid))
+			}
+		} else {
+			r.appendLogLocked(fmt.Sprintf("Аукцион за %s закрыт без ставок", space.Name))
+		}
+		r.auction = nil
+		r.phase = PhasePostRoll
+	}
 }
 
 func (r *Room) BuildHouse(userID int64, spaceIndex int) (RoomSnapshot, error) {
@@ -905,11 +1106,11 @@ func (r *Room) BuildHouse(userID int64, spaceIndex int) (RoomSnapshot, error) {
 	}
 	space := Board[spaceIndex]
 	if space.Kind != SpaceStreet {
-		return RoomSnapshot{}, errors.New("строить дома можно только на улицах")
+		return RoomSnapshot{}, errors.New("строить дома можно только в городах")
 	}
 	prop, ok := r.properties[spaceIndex]
 	if !ok || prop.OwnerID != p.ID {
-		return RoomSnapshot{}, errors.New("эта улица вам не принадлежит")
+		return RoomSnapshot{}, errors.New("этот город вам не принадлежит")
 	}
 	if !r.ownsFullGroupLocked(p.ID, space.Group) {
 		return RoomSnapshot{}, errors.New("нужно собрать всю цветовую группу")
@@ -918,7 +1119,7 @@ func (r *Room) BuildHouse(userID int64, spaceIndex int) (RoomSnapshot, error) {
 	for _, idx := range groupSpaces(space.Group) {
 		pr := r.properties[idx]
 		if pr.Mortgaged {
-			return RoomSnapshot{}, errors.New("нельзя строить, пока улица в группе в залоге")
+			return RoomSnapshot{}, errors.New("нельзя строить, пока город в группе в залоге")
 		}
 		if pr.Houses < minHouses {
 			minHouses = pr.Houses
@@ -928,10 +1129,10 @@ func (r *Room) BuildHouse(userID int64, spaceIndex int) (RoomSnapshot, error) {
 		return RoomSnapshot{}, errors.New("здесь уже построен отель")
 	}
 	if prop.Houses > minHouses {
-		return RoomSnapshot{}, errors.New("дома нужно строить равномерно по всей группе")
+		return RoomSnapshot{}, errors.New("дома нужно строить равномерно по группе")
 	}
 	if p.Money < space.HouseCost {
-		return RoomSnapshot{}, fmt.Errorf("недостаточно денег для постройки (%d₽)", space.HouseCost)
+		return RoomSnapshot{}, fmt.Errorf("недостаточно денег для постройки ($%d)", space.HouseCost)
 	}
 	p.Money -= space.HouseCost
 	prop.Houses++
@@ -940,7 +1141,40 @@ func (r *Room) BuildHouse(userID int64, spaceIndex int) (RoomSnapshot, error) {
 	if prop.Houses == MaxHouseLevel {
 		label = "отель 🏨"
 	}
-	r.appendLogLocked(fmt.Sprintf("%s построил(а) %s на «%s» (-%d₽)", p.Name, label, space.Name, space.HouseCost))
+	r.appendLogLocked(fmt.Sprintf("%s построил(а) %s в %s (-$%d)", p.Name, label, space.Name, space.HouseCost))
+	r.broadcastLocked()
+	return r.snapshotLocked(), nil
+}
+
+func (r *Room) SellHouse(userID int64, spaceIndex int) (RoomSnapshot, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p, err := r.requireCurrentTurnLocked(userID)
+	if err != nil {
+		return RoomSnapshot{}, err
+	}
+	if spaceIndex < 0 || spaceIndex >= BoardSize {
+		return RoomSnapshot{}, errors.New("некорректная клетка")
+	}
+	space := Board[spaceIndex]
+	prop, ok := r.properties[spaceIndex]
+	if !ok || prop.OwnerID != p.ID || prop.Houses <= 0 {
+		return RoomSnapshot{}, errors.New("здесь нет домов для продажи")
+	}
+	maxHouses := 0
+	for _, idx := range groupSpaces(space.Group) {
+		if pr := r.properties[idx]; pr.Houses > maxHouses {
+			maxHouses = pr.Houses
+		}
+	}
+	if prop.Houses < maxHouses {
+		return RoomSnapshot{}, errors.New("продавайте дома равномерно по группе")
+	}
+	prop.Houses--
+	r.properties[spaceIndex] = prop
+	refund := space.HouseCost / 2
+	p.Money += refund
+	r.appendLogLocked(fmt.Sprintf("%s продал(а) постройку в %s (+$%d)", p.Name, space.Name, refund))
 	r.broadcastLocked()
 	return r.snapshotLocked(), nil
 }
@@ -963,25 +1197,190 @@ func (r *Room) Mortgage(userID int64, spaceIndex int) (RoomSnapshot, error) {
 	if prop.Mortgaged {
 		cost := int(float64(space.Price) * 0.55)
 		if p.Money < cost {
-			return RoomSnapshot{}, fmt.Errorf("нужно %d₽ для выкупа", cost)
+			return RoomSnapshot{}, fmt.Errorf("нужно $%d для выкупа", cost)
 		}
 		p.Money -= cost
 		prop.Mortgaged = false
 		r.properties[spaceIndex] = prop
-		r.appendLogLocked(fmt.Sprintf("%s выкупил(а) «%s» из залога (-%d₽)", p.Name, space.Name, cost))
+		r.appendLogLocked(fmt.Sprintf("%s выкупил(а) %s из залога (-$%d)", p.Name, space.Name, cost))
 		r.broadcastLocked()
 		return r.snapshotLocked(), nil
 	}
 	if prop.Houses > 0 {
-		return RoomSnapshot{}, errors.New("сначала продайте дома на этой улице")
+		return RoomSnapshot{}, errors.New("сначала продайте дома в этом городе")
 	}
 	gain := space.Price / 2
 	p.Money += gain
 	prop.Mortgaged = true
 	r.properties[spaceIndex] = prop
-	r.appendLogLocked(fmt.Sprintf("%s заложил(а) «%s» (+%d₽)", p.Name, space.Name, gain))
+	r.appendLogLocked(fmt.Sprintf("%s заложил(а) %s (+$%d)", p.Name, space.Name, gain))
 	r.broadcastLocked()
 	return r.snapshotLocked(), nil
+}
+
+func (r *Room) ProposeTrade(fromID, toID int64, offerCash, requestCash int, offerProps, requestProps []int) (RoomSnapshot, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.status != StatusPlaying {
+		return RoomSnapshot{}, errors.New("обмен доступен только во время игры")
+	}
+	if fromID == toID {
+		return RoomSnapshot{}, errors.New("нельзя торговать с самим собой")
+	}
+	fromIdx := r.playerIndexLocked(fromID)
+	toIdx := r.playerIndexLocked(toID)
+	if fromIdx < 0 || toIdx < 0 || r.players[fromIdx].Bankrupt || r.players[toIdx].Bankrupt {
+		return RoomSnapshot{}, errors.New("игрок не найден")
+	}
+	if offerCash < 0 || requestCash < 0 {
+		return RoomSnapshot{}, errors.New("сумма не может быть отрицательной")
+	}
+	if offerCash > r.players[fromIdx].Money {
+		return RoomSnapshot{}, errors.New("у вас недостаточно денег для предложения")
+	}
+	if offerCash == 0 && requestCash == 0 && len(offerProps) == 0 && len(requestProps) == 0 {
+		return RoomSnapshot{}, errors.New("добавьте деньги или недвижимость в сделку")
+	}
+	for _, idx := range offerProps {
+		pr, ok := r.properties[idx]
+		if !ok || pr.OwnerID != fromID || pr.Houses > 0 {
+			return RoomSnapshot{}, errors.New("можно обменивать только свои города без домов")
+		}
+	}
+	for _, idx := range requestProps {
+		pr, ok := r.properties[idx]
+		if !ok || pr.OwnerID != toID || pr.Houses > 0 {
+			return RoomSnapshot{}, errors.New("можно запрашивать только города партнёра без домов")
+		}
+	}
+	offer := TradeOffer{
+		ID:           randomID(),
+		FromID:       fromID,
+		ToID:         toID,
+		OfferCash:    offerCash,
+		RequestCash:  requestCash,
+		OfferProps:   append([]int(nil), offerProps...),
+		RequestProps: append([]int(nil), requestProps...),
+	}
+	// If target is a bot, evaluate immediately.
+	if r.players[toIdx].IsBot {
+		if r.botAcceptsTradeLocked(offer) {
+			if err := r.executeTradeLocked(offer); err != nil {
+				return RoomSnapshot{}, err
+			}
+		} else {
+			r.appendLogLocked(fmt.Sprintf("🤝 %s отклонил(а) обмен от %s", r.players[toIdx].Name, r.players[fromIdx].Name))
+		}
+		r.broadcastLocked()
+		return r.snapshotLocked(), nil
+	}
+	r.trades = append(r.trades, offer)
+	r.appendLogLocked(fmt.Sprintf("🤝 %s предложил(а) обмен игроку %s", r.players[fromIdx].Name, r.players[toIdx].Name))
+	r.broadcastLocked()
+	return r.snapshotLocked(), nil
+}
+
+func (r *Room) botAcceptsTradeLocked(tr TradeOffer) bool {
+	toIdx := r.playerIndexLocked(tr.ToID)
+	if toIdx < 0 || r.players[toIdx].Money < tr.RequestCash {
+		return false
+	}
+	gain := tr.OfferCash
+	for _, idx := range tr.OfferProps {
+		gain += Board[idx].Price
+	}
+	loss := tr.RequestCash
+	for _, idx := range tr.RequestProps {
+		loss += int(float64(Board[idx].Price) * 1.15)
+	}
+	return gain >= loss && gain > 0
+}
+
+func (r *Room) AcceptTrade(userID int64, tradeID string) (RoomSnapshot, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	pos := -1
+	for i, tr := range r.trades {
+		if tr.ID == tradeID {
+			pos = i
+			break
+		}
+	}
+	if pos < 0 {
+		return RoomSnapshot{}, errors.New("сделка не найдена")
+	}
+	tr := r.trades[pos]
+	if tr.ToID != userID {
+		return RoomSnapshot{}, errors.New("принять сделку может только её получатель")
+	}
+	if err := r.executeTradeLocked(tr); err != nil {
+		return RoomSnapshot{}, err
+	}
+	r.trades = append(r.trades[:pos], r.trades[pos+1:]...)
+	r.broadcastLocked()
+	return r.snapshotLocked(), nil
+}
+
+func (r *Room) DeclineTrade(userID int64, tradeID string) (RoomSnapshot, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	pos := -1
+	for i, tr := range r.trades {
+		if tr.ID == tradeID {
+			pos = i
+			break
+		}
+	}
+	if pos < 0 {
+		return RoomSnapshot{}, errors.New("сделка не найдена")
+	}
+	tr := r.trades[pos]
+	if tr.ToID != userID && tr.FromID != userID {
+		return RoomSnapshot{}, errors.New("нет доступа к этой сделке")
+	}
+	r.trades = append(r.trades[:pos], r.trades[pos+1:]...)
+	if idx := r.playerIndexLocked(userID); idx >= 0 {
+		r.appendLogLocked(fmt.Sprintf("🤝 %s отменил(а)/отклонил(а) сделку", r.players[idx].Name))
+	}
+	r.broadcastLocked()
+	return r.snapshotLocked(), nil
+}
+
+func (r *Room) executeTradeLocked(tr TradeOffer) error {
+	fromIdx := r.playerIndexLocked(tr.FromID)
+	toIdx := r.playerIndexLocked(tr.ToID)
+	if fromIdx < 0 || toIdx < 0 || r.players[fromIdx].Bankrupt || r.players[toIdx].Bankrupt {
+		return errors.New("участник сделки выбыл")
+	}
+	if r.players[fromIdx].Money < tr.OfferCash || r.players[toIdx].Money < tr.RequestCash {
+		return errors.New("у одного из игроков недостаточно средств")
+	}
+	for _, idx := range tr.OfferProps {
+		pr, ok := r.properties[idx]
+		if !ok || pr.OwnerID != tr.FromID || pr.Houses > 0 {
+			return errors.New("условия сделки больше недействительны")
+		}
+	}
+	for _, idx := range tr.RequestProps {
+		pr, ok := r.properties[idx]
+		if !ok || pr.OwnerID != tr.ToID || pr.Houses > 0 {
+			return errors.New("условия сделки больше недействительны")
+		}
+	}
+	r.players[fromIdx].Money += tr.RequestCash - tr.OfferCash
+	r.players[toIdx].Money += tr.OfferCash - tr.RequestCash
+	for _, idx := range tr.OfferProps {
+		pr := r.properties[idx]
+		pr.OwnerID = tr.ToID
+		r.properties[idx] = pr
+	}
+	for _, idx := range tr.RequestProps {
+		pr := r.properties[idx]
+		pr.OwnerID = tr.FromID
+		r.properties[idx] = pr
+	}
+	r.appendLogLocked(fmt.Sprintf("🤝 Сделка между %s и %s завершена!", r.players[fromIdx].Name, r.players[toIdx].Name))
+	return nil
 }
 
 func (r *Room) EndTurn(userID int64) (RoomSnapshot, error) {
@@ -1039,6 +1438,23 @@ func (r *Room) maybeScheduleBotLocked() {
 	if r.status != StatusPlaying || r.botScheduled {
 		return
 	}
+	// Check if any bot needs to act in an auction.
+	if r.phase == PhaseAuction && r.auction != nil {
+		for _, p := range r.players {
+			if p.IsBot && !p.Bankrupt && !r.auction.Passed[p.ID] && r.auction.BidderID != p.ID {
+				r.botScheduled = true
+				delay := r.botStepDelay
+				go func() {
+					if delay > 0 {
+						time.Sleep(delay)
+					}
+					r.runBotAuctionStep()
+				}()
+				return
+			}
+		}
+		return
+	}
 	if r.turnIndex < 0 || r.turnIndex >= len(r.players) {
 		return
 	}
@@ -1053,6 +1469,42 @@ func (r *Room) maybeScheduleBotLocked() {
 		}
 		r.runBotStep()
 	}()
+}
+
+func (r *Room) runBotAuctionStep() {
+	r.mu.Lock()
+	r.botScheduled = false
+	if r.status != StatusPlaying || r.phase != PhaseAuction || r.auction == nil {
+		r.mu.Unlock()
+		return
+	}
+	var bot Player
+	found := false
+	for _, p := range r.players {
+		if p.IsBot && !p.Bankrupt && !r.auction.Passed[p.ID] && r.auction.BidderID != p.ID {
+			bot = p
+			found = true
+			break
+		}
+	}
+	if !found {
+		r.mu.Unlock()
+		return
+	}
+	space := Board[r.auction.SpaceIndex]
+	nextBid := r.auction.HighestBid + 10
+	if r.auction.HighestBid == 0 {
+		nextBid = 10
+	}
+	maxWilling := int(float64(space.Price) * 0.9)
+	canBid := nextBid <= maxWilling && bot.Money-nextBid >= 120
+	r.mu.Unlock()
+
+	if canBid {
+		_, _ = r.Bid(bot.ID, nextBid)
+	} else {
+		_, _ = r.PassAuction(bot.ID)
+	}
 }
 
 func (r *Room) runBotStep() {
@@ -1094,7 +1546,6 @@ func (r *Room) runBotStep() {
 			_, _ = r.Roll(botID)
 			return
 		}
-		// Try building a house if bot has a monopoly and spare cash.
 		r.tryBotBuild(botID)
 		_, _ = r.EndTurn(botID)
 	}
@@ -1107,7 +1558,7 @@ func (r *Room) tryBotBuild(botID int64) {
 		r.mu.Unlock()
 		return
 	}
-	var candidate = -1
+	candidate := -1
 	for _, s := range Board {
 		if s.Kind != SpaceStreet {
 			continue

@@ -1015,5 +1015,5 @@
   "telegram.monopoly.disabled": "Mini App для Монополии пока не настроен на сервере (нужны MONOPOLY_LISTEN_ADDR и MONOPOLY_PUBLIC_URL).",
   "telegram.monopoly.account_required": "Запусти /monopoly от своего аккаунта, а не от имени канала.",
   "telegram.monopoly.not_found": "Эта комната Монополии уже закрыта или не найдена. Создай новую командой /monopoly.",
-  "telegram.monopoly.finished": "🏆 Партия в Монополию завершена! Победитель: %s (%d₽)!"
+  "telegram.monopoly.finished": "🏆 Партия в Монополию завершена! Победитель: %s ($%d)!"
 }
