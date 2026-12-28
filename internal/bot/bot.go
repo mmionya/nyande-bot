@@ -19,7 +19,6 @@ import (
 	"github.com/mmionya/nyande-bot/internal/downloader"
 	"github.com/mmionya/nyande-bot/internal/llm"
 	"github.com/mmionya/nyande-bot/internal/memory"
-	"github.com/mmionya/nyande-bot/internal/monopoly"
 	"github.com/mmionya/nyande-bot/internal/quotes"
 	"github.com/mmionya/nyande-bot/internal/reminders"
 	"github.com/mmionya/nyande-bot/internal/telegram"
@@ -84,7 +83,6 @@ type Bot struct {
 	sleepActive     map[int64]bool
 	mentionAllMu    sync.Mutex
 	mentionAllLast  map[int64]time.Time
-	monopoly        *monopoly.Manager
 }
 
 func New(cfg config.Config) (*Bot, error) {
@@ -237,7 +235,6 @@ func (b *Bot) Run(ctx context.Context) error {
 	}
 	b.identity = identity
 	log.Printf(resources.Get("telegram.log.started"), identity.Username, identity.ID, b.cfg.String())
-	b.initMonopoly(ctx)
 	workers.Go(func() { b.reminderLoop(ctx) })
 	workers.Go(func() { b.memorySleepLoop(ctx) })
 	workers.Go(func() {
@@ -274,7 +271,6 @@ func (b *Bot) Run(ctx context.Context) error {
 		{"command": "ttt", "description": resources.Get("telegram.command.ttt")},
 		{"command": "checkers", "description": resources.Get("telegram.command.checkers")},
 		{"command": "wordle", "description": resources.Get("telegram.command.wordle")},
-		{"command": "monopoly", "description": resources.Get("telegram.command.monopoly")},
 		{"command": "quote", "description": resources.Get("telegram.command.quote")},
 		{"command": "donate", "description": resources.Get("telegram.command.donate")},
 		{"command": "stats", "description": resources.Get("telegram.command.stats")},
@@ -531,9 +527,6 @@ func (b *Bot) handleMessage(ctx context.Context, message *telegram.Message) (err
 			defer unlockMedia()
 			return b.botBanCommand(ctx, message, command, arguments)
 		case "start":
-			if handled, err := b.handleMonopolyStartParam(ctx, message, strings.TrimSpace(arguments)); handled {
-				return err
-			}
 			_, err := b.telegram.SendMessage(ctx, message.Chat.ID, resources.Get("bot.start"), message.MessageID, nil)
 			return err
 		case "help":
@@ -590,8 +583,6 @@ func (b *Bot) handleMessage(ctx context.Context, message *telegram.Message) (err
 			return b.startCheckers(ctx, message)
 		case "wordle":
 			return b.startWordle(ctx, message)
-		case "monopoly":
-			return b.monopolyCommand(ctx, message)
 		case "quote":
 			return b.quoteCommand(ctx, message, arguments)
 		case "round":

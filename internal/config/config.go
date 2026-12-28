@@ -87,12 +87,6 @@ type Config struct {
 	VideoMaxSourceSize      int64
 	VideoCompressionTimeout time.Duration
 	VideoMaxDuration        time.Duration
-
-	MonopolyListenAddr   string
-	MonopolyPublicURL    string
-	MonopolyAppShortName string
-	MonopolyTLSCert      string
-	MonopolyTLSKey       string
 }
 
 func Load() (Config, error) {
@@ -167,12 +161,6 @@ func Load() (Config, error) {
 		VideoMaxSourceSize:      envInt64("VIDEO_MAX_SOURCE_SIZE", 300*1024*1024, 1024, 2*1024*1024*1024),
 		VideoCompressionTimeout: envPositiveDurationSeconds("VIDEO_COMPRESSION_TIMEOUT_SECONDS", 5*time.Minute),
 		VideoMaxDuration:        envPositiveDurationSeconds("VIDEO_MAX_DURATION_SECONDS", 10*time.Minute),
-
-		MonopolyListenAddr:   strings.TrimSpace(os.Getenv("MONOPOLY_LISTEN_ADDR")),
-		MonopolyPublicURL:    strings.TrimRight(strings.TrimSpace(os.Getenv("MONOPOLY_PUBLIC_URL")), "/"),
-		MonopolyAppShortName: strings.TrimSpace(os.Getenv("MONOPOLY_APP_SHORT_NAME")),
-		MonopolyTLSCert:      strings.TrimSpace(os.Getenv("MONOPOLY_TLS_CERT")),
-		MonopolyTLSKey:       strings.TrimSpace(os.Getenv("MONOPOLY_TLS_KEY")),
 	}
 	cfg.LLMEmbeddingModel = envEmbeddingModel(cfg.LLMBaseURL)
 	if cfg.BotToken == "" {
