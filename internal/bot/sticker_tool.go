@@ -228,6 +228,9 @@ func (b *Bot) sendStickerTool(ctx context.Context, message *telegram.Message, ma
 			}
 
 			candidates := selectStickerCandidates(loaded, chosenSet, emojiArg)
+			if len(candidates) == 0 && count > 1 && emojiArg != "" {
+				candidates = selectStickerCandidates(loaded, chosenSet, "")
+			}
 			if len(candidates) == 0 {
 				var available []string
 				if chosenSet != nil {
@@ -252,6 +255,35 @@ func (b *Bot) sendStickerTool(ctx context.Context, message *telegram.Message, ma
 			}
 			desired := min(count, remaining)
 			picked := pickDistinctStickers(candidates, queuedFileIDs, desired)
+			if len(picked) < desired && emojiArg != "" {
+				exclude := make(map[string]struct{}, len(queuedFileIDs)+len(picked))
+				for id := range queuedFileIDs {
+					exclude[id] = struct{}{}
+				}
+				for _, s := range picked {
+					exclude[s.FileID] = struct{}{}
+				}
+				fallbackPool := selectStickerCandidates(loaded, chosenSet, "")
+				extra := pickDistinctStickers(fallbackPool, exclude, desired-len(picked))
+				for _, s := range extra {
+					if _, dup := exclude[s.FileID]; dup {
+						continue
+					}
+					picked = append(picked, s)
+					exclude[s.FileID] = struct{}{}
+				}
+				if len(picked) < desired && chosenSet != nil && len(loaded) > 1 {
+					allPool := selectStickerCandidates(loaded, nil, "")
+					more := pickDistinctStickers(allPool, exclude, desired-len(picked))
+					for _, s := range more {
+						if _, dup := exclude[s.FileID]; dup {
+							continue
+						}
+						picked = append(picked, s)
+						exclude[s.FileID] = struct{}{}
+					}
+				}
+			}
 			targetID := messageID
 			if target == "reply" {
 				targetID = replyID

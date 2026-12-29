@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mmionya/nyande-bot/internal/config"
 	"github.com/mmionya/nyande-bot/internal/llm"
 	"github.com/mmionya/nyande-bot/internal/telegram"
 	"github.com/mmionya/nyande-bot/resources"
@@ -747,5 +748,72 @@ func TestStickerGuardDoesNotTriggerOnNormalOrHonestRepliesOrPackManagement(t *te
 	}
 	if shouldRetryUnconfirmedStickerAnswer("привет", "*отправляет воздушный поцелуй*") {
 		t.Fatal("non-sticker RP action on greeting should not trigger sticker retry")
+	}
+}
+
+func TestSendStickerMultiCountWithSingleMatchingEmoji(t *testing.T) {
+	var sent []string
+	previous := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = previous })
+	http.DefaultTransport = moderationTransport(func(r *http.Request) (*http.Response, error) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/getStickerSet"):
+			body := `{"ok":true,"result":{"name":"LoneySoul","title":"Loney Soul","sticker_type":"regular","stickers":[
+				{"file_id":"s1","emoji":"😈","type":"regular"},
+				{"file_id":"s2","emoji":"😭","type":"regular"},
+				{"file_id":"s3","emoji":"🔥","type":"regular"},
+				{"file_id":"s4","emoji":"💀","type":"regular"},
+				{"file_id":"s5","emoji":"😺","type":"regular"}
+			]}}`
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+		case strings.HasSuffix(r.URL.Path, "/sendSticker"):
+			var req struct {
+				Sticker string `json:"sticker"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			sent = append(sent, req.Sticker)
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"ok":true,"result":{"message_id":1}}`))}, nil
+		default:
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"ok":true,"result":true}`))}, nil
+		}
+	})
+
+	b := &Bot{
+		cfg:      config.Config{LLMStickerPacks: []string{"LoneySoul"}},
+		telegram: telegram.New("test-token"),
+	}
+	msg := &telegram.Message{MessageID: 1, Chat: telegram.Chat{ID: -1001, Type: "supergroup"}, Text: "насри стикерами"}
+
+	// Case 1: count=5 with emoji matching only 1 sticker -> sends all 5 distinct stickers, starting with s1.
+	tool, _, flush, ok := b.sendStickerTool(context.Background(), msg, nil)
+	if !ok {
+		t.Fatal("expected send_sticker tool")
+	}
+	res, err := tool.Execute(context.Background(), map[string]string{"pack": "LoneySoul", "emoji": "😈", "count": "5"})
+	if err != nil || !strings.Contains(res, "5 stickers") {
+		t.Fatalf("expected 5 stickers queued, got res=%q err=%v", res, err)
+	}
+	if err := flush(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	if len(sent) != 5 || sent[0] != "s1" {
+		t.Fatalf("expected 5 stickers starting with s1, got %v", sent)
+	}
+
+	// Case 2: count=5 with non-matching emoji -> falls back to pack and sends 5 stickers instead of no_match.
+	sent = nil
+	tool2, _, flush2, ok := b.sendStickerTool(context.Background(), msg, nil)
+	if !ok {
+		t.Fatal("expected send_sticker tool")
+	}
+	res2, err := tool2.Execute(context.Background(), map[string]string{"pack": "LoneySoul", "emoji": "🤡", "count": "5"})
+	if err != nil || !strings.Contains(res2, "5 stickers") {
+		t.Fatalf("expected 5 stickers queued on unmatched emoji with count=5, got res=%q err=%v", res2, err)
+	}
+	if err := flush2(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	if len(sent) != 5 {
+		t.Fatalf("expected 5 stickers sent, got %v", sent)
 	}
 }
