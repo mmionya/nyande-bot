@@ -154,7 +154,7 @@ func (b *Bot) factCommand(ctx context.Context, message *telegram.Message) error 
 		_, err := b.telegram.SendMessage(ctx, message.Chat.ID, resources.Get("facts.command.failed"), message.MessageID, nil)
 		return err
 	}
-	_, err := b.telegram.SendMessage(ctx, message.Chat.ID, "🐱 "+fact, message.MessageID, nil)
+	_, err := b.telegram.SendMessage(ctx, message.Chat.ID, "=^. .^= "+fact, message.MessageID, nil)
 	return err
 }
 
@@ -180,7 +180,7 @@ func appendDownloadFact(text, fact string) string {
 	if fact == "" {
 		return text
 	}
-	return text + "\n\n🐱 " + fact
+	return text + "\n\n=^. .^= " + fact
 }
 
 func (b *Bot) configureFacts(ctx context.Context, message *telegram.Message, arguments string) error {

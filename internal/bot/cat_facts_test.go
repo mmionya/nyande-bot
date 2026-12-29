@@ -49,7 +49,7 @@ func TestDownloadProgressStatusWithCatFactFooter(t *testing.T) {
 		downloader.DownloadProgress{Phase: "downloading", Percent: 50},
 		"Кошки спят 70% жизни",
 	)
-	want := "Скачиваю… :3\n[█████░░░░░] 50%\n\n🐱 Кошки спят 70% жизни"
+	want := "Скачиваю… :3\n[█████░░░░░] 50%\n\n=^. .^= Кошки спят 70% жизни"
 	if got != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
 	}
@@ -59,7 +59,7 @@ func TestDownloadProgressStatusWithCatFactFooter(t *testing.T) {
 		downloader.DownloadProgress{Phase: "downloading", Percent: 50},
 		"",
 	)
-	if strings.Contains(plain, "🐱") {
+	if strings.Contains(plain, "=^. .^=") {
 		t.Fatalf("empty footer should not append cat prefix: %q", plain)
 	}
 }
