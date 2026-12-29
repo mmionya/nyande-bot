@@ -30,11 +30,15 @@ func formatDownloadProgressBar(p downloader.DownloadProgress) string {
 }
 
 func formatDownloadProgressStatus(downloadingLabel, processingLabel string, p downloader.DownloadProgress) string {
+	return formatDownloadProgressStatusWithFooter(downloadingLabel, processingLabel, p, "")
+}
+
+func formatDownloadProgressStatusWithFooter(downloadingLabel, processingLabel string, p downloader.DownloadProgress, footer string) string {
 	label := downloadingLabel
 	if p.Phase == "processing" && processingLabel != "" {
 		label = processingLabel
 	}
-	return label + "\n" + formatDownloadProgressBar(p)
+	return appendDownloadFact(label+"\n"+formatDownloadProgressBar(p), footer)
 }
 
 // startDownloadProgressUpdater throttles Telegram status message edits on a
@@ -43,6 +47,14 @@ func startDownloadProgressUpdater(
 	ctx context.Context,
 	edit func(context.Context, string),
 	downloadingLabel, processingLabel string,
+) (onProgress func(downloader.DownloadProgress), pause func(), stop func()) {
+	return startDownloadProgressUpdaterWithFooter(ctx, edit, downloadingLabel, processingLabel, "")
+}
+
+func startDownloadProgressUpdaterWithFooter(
+	ctx context.Context,
+	edit func(context.Context, string),
+	downloadingLabel, processingLabel, footer string,
 ) (onProgress func(downloader.DownloadProgress), pause func(), stop func()) {
 	var mu sync.Mutex
 	var editMu sync.Mutex
@@ -93,7 +105,7 @@ func startDownloadProgressUpdater(
 					mu.Unlock()
 				}
 
-				text := formatDownloadProgressStatus(downloadingLabel, processingLabel, current)
+				text := formatDownloadProgressStatusWithFooter(downloadingLabel, processingLabel, current, footer)
 				editMu.Lock()
 				mu.Lock()
 				if paused || text == lastText {

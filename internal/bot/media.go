@@ -39,7 +39,8 @@ func (b *Bot) downloadAndSendMedia(ctx context.Context, message *telegram.Messag
 	statusFields := map[string]any{"smiley": smileys[rand.IntN(len(smileys))]}
 	downloadingLabel := resources.Format("downloader.status.downloading", statusFields)
 	processingLabel := resources.Format("downloader.status.processing", statusFields)
-	status, err := b.telegram.SendMessage(ctx, message.Chat.ID, downloadingLabel, message.MessageID, nil)
+	catFact := b.nextDownloadCatFact(ctx, message.Chat.ID)
+	status, err := b.telegram.SendMessage(ctx, message.Chat.ID, appendDownloadFact(downloadingLabel, catFact), message.MessageID, nil)
 	if err != nil {
 		log.Printf(resources.Get("telegram.log.media_status_failed"), message.Chat.ID, message.MessageID, time.Since(started).Milliseconds())
 		return nil, err
@@ -53,7 +54,7 @@ func (b *Bot) downloadAndSendMedia(ctx context.Context, message *telegram.Messag
 		statusCtx, statusCancel := context.WithTimeout(downloadCtx, 3*time.Second)
 		defer statusCancel()
 		_ = b.telegram.EditMessageText(statusCtx, message.Chat.ID, status.MessageID,
-			resources.Format("downloader.status.queued", statusFields), nil)
+			appendDownloadFact(resources.Format("downloader.status.queued", statusFields), catFact), nil)
 	})
 	if slotErr != nil {
 		b.state.MediaErrors.Add(1)
@@ -63,24 +64,25 @@ func (b *Bot) downloadAndSendMedia(ctx context.Context, message *telegram.Messag
 	}
 	if queued {
 		statusCtx, statusCancel := context.WithTimeout(downloadCtx, 3*time.Second)
-		_ = b.telegram.EditMessageText(statusCtx, message.Chat.ID, status.MessageID, downloadingLabel, nil)
+		_ = b.telegram.EditMessageText(statusCtx, message.Chat.ID, status.MessageID, appendDownloadFact(downloadingLabel, catFact), nil)
 		statusCancel()
 	}
 
-	onProgress, pauseProgress, stopProgress := startDownloadProgressUpdater(
+	onProgress, pauseProgress, stopProgress := startDownloadProgressUpdaterWithFooter(
 		downloadCtx,
 		func(editCtx context.Context, text string) {
 			_ = b.telegram.EditMessageText(editCtx, message.Chat.ID, status.MessageID, text, nil)
 		},
 		downloadingLabel,
 		processingLabel,
+		catFact,
 	)
 	downloadCtx = downloader.WithDownloadProgress(downloadCtx, onProgress)
 	downloadCtx = downloader.WithVideoCompressionStatus(downloadCtx, func(statusCtx context.Context) {
 		pauseProgress()
 		statusCtx, cancel := context.WithTimeout(statusCtx, 5*time.Second)
 		defer cancel()
-		_ = b.telegram.EditMessageText(statusCtx, message.Chat.ID, status.MessageID, resources.Get("downloader.status.compressing"), nil)
+		_ = b.telegram.EditMessageText(statusCtx, message.Chat.ID, status.MessageID, appendDownloadFact(resources.Get("downloader.status.compressing"), catFact), nil)
 	})
 	result, err := b.downloader.Download(downloadCtx, mediaURL)
 	stopProgress()

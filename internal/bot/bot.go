@@ -83,6 +83,7 @@ type Bot struct {
 	sleepActive     map[int64]bool
 	mentionAllMu    sync.Mutex
 	mentionAllLast  map[int64]time.Time
+	catFacts        *catFactCache
 }
 
 func New(cfg config.Config) (*Bot, error) {
@@ -265,6 +266,7 @@ func (b *Bot) Run(ctx context.Context) error {
 		{"command": "linkdelete", "description": resources.Get("telegram.command.linkdelete")},
 		{"command": "llm", "description": resources.Get("telegram.command.llm")},
 		{"command": "channels", "description": resources.Get("telegram.command.channels")},
+		{"command": "facts", "description": resources.Get("telegram.command.facts")},
 		{"command": "rp", "description": resources.Get("telegram.command.rp")},
 		{"command": "permitlinks", "description": resources.Get("telegram.command.permitlinks")},
 		{"command": "revokelinks", "description": resources.Get("telegram.command.revokelinks")},
@@ -575,6 +577,8 @@ func (b *Bot) handleMessage(ctx context.Context, message *telegram.Message) (err
 			unlockMedia := b.lockUpdates(message.Chat.ID, true)
 			defer unlockMedia()
 			return b.configureChannels(ctx, message, arguments)
+		case "facts":
+			return b.configureFacts(ctx, message, arguments)
 		case "rp":
 			return b.configureRP(ctx, message, arguments)
 		case "ttt":

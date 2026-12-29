@@ -87,6 +87,7 @@ type Config struct {
 	VideoMaxSourceSize      int64
 	VideoCompressionTimeout time.Duration
 	VideoMaxDuration        time.Duration
+	DownloadCatFactsEnabled bool
 }
 
 func Load() (Config, error) {
@@ -161,6 +162,7 @@ func Load() (Config, error) {
 		VideoMaxSourceSize:      envInt64("VIDEO_MAX_SOURCE_SIZE", 300*1024*1024, 1024, 2*1024*1024*1024),
 		VideoCompressionTimeout: envPositiveDurationSeconds("VIDEO_COMPRESSION_TIMEOUT_SECONDS", 5*time.Minute),
 		VideoMaxDuration:        envPositiveDurationSeconds("VIDEO_MAX_DURATION_SECONDS", 10*time.Minute),
+		DownloadCatFactsEnabled: envBool("DOWNLOAD_CAT_FACTS_ENABLED", true),
 	}
 	cfg.LLMEmbeddingModel = envEmbeddingModel(cfg.LLMBaseURL)
 	if cfg.BotToken == "" {

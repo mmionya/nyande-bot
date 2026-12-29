@@ -324,18 +324,20 @@ func (b *Bot) sendMusic(ctx context.Context, message *telegram.Message, track mu
 	defer cancel()
 	downloadingLabel := resources.Get("telegram.music.downloading")
 	processingLabel := resources.Get("telegram.music.processing")
-	status, err := b.telegram.SendMessage(ctx, message.Chat.ID, downloadingLabel, message.MessageID, nil)
+	catFact := b.nextDownloadCatFact(ctx, message.Chat.ID)
+	status, err := b.telegram.SendMessage(ctx, message.Chat.ID, appendDownloadFact(downloadingLabel, catFact), message.MessageID, nil)
 	if err != nil {
 		return err
 	}
 	_ = b.telegram.SendChatAction(ctx, message.Chat.ID, "upload_audio")
-	onProgress, _, stopProgress := startDownloadProgressUpdater(
+	onProgress, _, stopProgress := startDownloadProgressUpdaterWithFooter(
 		ctx,
 		func(editCtx context.Context, text string) {
 			_ = b.telegram.EditMessageText(editCtx, message.Chat.ID, status.MessageID, text, nil)
 		},
 		downloadingLabel,
 		processingLabel,
+		catFact,
 	)
 	audio, err := b.telegramMusic().download(downloader.WithDownloadProgress(ctx, onProgress), track)
 	stopProgress()
