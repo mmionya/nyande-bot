@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mmionya/nyande-bot/internal/llm"
 	"github.com/mmionya/nyande-bot/internal/telegram"
 	"github.com/mmionya/nyande-bot/resources"
 )
@@ -130,14 +131,48 @@ func (b *Bot) catFactsEnabled(chatID int64) bool {
 	return b.llmConfig.CatFactsEnabled(chatID, b.cfg.DownloadCatFactsEnabled)
 }
 
-func (b *Bot) nextDownloadCatFact(ctx context.Context, chatID int64) string {
-	if !b.catFactsEnabled(chatID) {
+func (b *Bot) fetchCatFact(ctx context.Context) string {
+	if b == nil {
 		return ""
 	}
 	if b.catFacts == nil {
 		b.catFacts = newCatFactCache("")
 	}
 	return b.catFacts.Next(ctx)
+}
+
+func (b *Bot) nextDownloadCatFact(ctx context.Context, chatID int64) string {
+	if !b.catFactsEnabled(chatID) {
+		return ""
+	}
+	return b.fetchCatFact(ctx)
+}
+
+func (b *Bot) factCommand(ctx context.Context, message *telegram.Message) error {
+	fact := b.fetchCatFact(ctx)
+	if fact == "" {
+		_, err := b.telegram.SendMessage(ctx, message.Chat.ID, resources.Get("facts.command.failed"), message.MessageID, nil)
+		return err
+	}
+	_, err := b.telegram.SendMessage(ctx, message.Chat.ID, "🐱 "+fact, message.MessageID, nil)
+	return err
+}
+
+func (b *Bot) catFactTool() llm.Tool {
+	return llm.Tool{
+		Name:        "get_cat_fact",
+		Description: resources.Get("tool.cat_fact.description"),
+		Parameters: map[string]any{
+			"type": "object", "properties": map[string]any{}, "additionalProperties": false,
+		},
+		Execute: func(ctx context.Context, _ map[string]string) (string, error) {
+			fact := b.fetchCatFact(ctx)
+			if fact == "" {
+				return resources.Get("tool.cat_fact.failed"), nil
+			}
+			return fact, nil
+		},
+	}
 }
 
 func appendDownloadFact(text, fact string) string {

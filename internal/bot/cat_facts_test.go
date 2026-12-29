@@ -95,3 +95,21 @@ func TestCatFactsSettingPersistsAndOverridesGlobalDefault(t *testing.T) {
 		t.Fatal("unset chat should keep fallback=true after reload")
 	}
 }
+
+func TestCatFactToolReturnsFetchedFact(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":["У кошек 32 мышцы в каждом ухе"]}`))
+	}))
+	defer server.Close()
+
+	b := &Bot{catFacts: newCatFactCache(server.URL)}
+	tool := b.catFactTool()
+	out, err := tool.Execute(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != "У кошек 32 мышцы в каждом ухе" {
+		t.Fatalf("unexpected tool output: %q", out)
+	}
+}
